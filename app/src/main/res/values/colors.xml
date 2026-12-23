@@ -9,4 +9,6 @@
     <color name="white">#FFFFFFFF</color>
     <color name="status_bar">#FFFFFFFF</color>
     <color name="status_bar_dark">#FF121212</color>
+    <color name="layer_button_bg">#D9FFFFFF</color>
+    <color name="layer_button_ripple">#33000000</color>
 </resources>
