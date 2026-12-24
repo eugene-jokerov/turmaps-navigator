@@ -5,6 +5,8 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -79,23 +81,79 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(android.R.string.cancel, null)
 
         if (customLayers.isNotEmpty()) {
-            builder.setNeutralButton(R.string.remove_layer) { _, _ ->
-                showRemovePicker(customLayers)
+            builder.setNeutralButton(R.string.manage_layers) { _, _ ->
+                showManagePicker(customLayers)
             }
         }
         builder.show()
     }
 
-    private fun showRemovePicker(customLayers: List<MapLayer.Custom>) {
+    /** Выбор кастомного слоя для переименования или удаления (встроенный OSM недоступен). */
+    private fun showManagePicker(customLayers: List<MapLayer.Custom>) {
         val labels = customLayers.map { layerTitle(it) }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle(R.string.remove_layer_title)
+            .setTitle(R.string.manage_layers_title)
             .setItems(labels) { _, which ->
-                val layer = customLayers[which]
-                deleteCustomLayer(layer)
+                showLayerActions(customLayers[which])
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun showLayerActions(mapLayer: MapLayer.Custom) {
+        val label = layerTitle(mapLayer)
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setItems(
+                arrayOf(
+                    getString(R.string.rename_layer),
+                    getString(R.string.remove_layer),
+                ),
+            ) { _, which ->
+                when (which) {
+                    0 -> showRenameDialog(mapLayer)
+                    1 -> deleteCustomLayer(mapLayer)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showRenameDialog(mapLayer: MapLayer.Custom) {
+        val input = EditText(this).apply {
+            setText(mapLayer.layer.displayName)
+            setSelection(text.length)
+            setSingleLine(true)
+        }
+        val container = FrameLayout(this).apply {
+            val padding = (20 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding / 2, padding, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rename_layer_title)
+            .setView(container)
+            .setPositiveButton(R.string.rename_ok) { _, _ ->
+                val updated = mbtilesStore.rename(mapLayer.layer, input.text.toString())
+                if (updated == null) {
+                    Toast.makeText(this, R.string.rename_empty_error, Toast.LENGTH_SHORT).show()
+                } else {
+                    onLayerRenamed(updated)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun onLayerRenamed(updated: MbtilesLayer) {
+        // id слоя не меняется (он привязан к имени файла), поэтому просто
+        // обновляем подпись у кнопки, если слой сейчас активен.
+        if (currentLayerId == updated.id) {
+            layerButton.contentDescription = getString(
+                R.string.layer_button_description,
+                updated.displayName,
+            )
+        }
     }
 
     private fun deleteCustomLayer(mapLayer: MapLayer.Custom) {

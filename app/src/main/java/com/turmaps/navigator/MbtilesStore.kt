@@ -59,6 +59,19 @@ class MbtilesStore(private val context: Context) {
 
     fun fileOf(layer: MbtilesLayer): File = File(directory, layer.fileName)
 
+    /**
+     * Меняет отображаемое название слоя (имя файла и его id не меняются).
+     * Возвращает обновлённый слой или null, если название пустое.
+     */
+    fun rename(layer: MbtilesLayer, newName: String): MbtilesLayer? {
+        val trimmed = newName.trim().take(MAX_DISPLAY_NAME_LENGTH)
+        if (trimmed.isEmpty()) return null
+        val updated = layer.copy(displayName = trimmed)
+        val layers = list().map { if (it.id == layer.id) updated else it }
+        save(layers)
+        return updated
+    }
+
     /** Удаляет слой из списка и стирает его файл с диска. */
     fun delete(layer: MbtilesLayer) {
         save(list().filterNot { it.id == layer.id })
@@ -193,5 +206,6 @@ class MbtilesStore(private val context: Context) {
         const val PREFS_NAME = "mbtiles_layers"
         const val KEY_LAYERS = "layers"
         const val DIR_NAME = "mbtiles"
+        const val MAX_DISPLAY_NAME_LENGTH = 80
     }
 }

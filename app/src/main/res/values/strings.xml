@@ -4,8 +4,13 @@
     <string name="choose_layer">Выбор слоя карты</string>
     <string name="layer_button_description">Слой карты: %1$s</string>
     <string name="add_mbtiles">Добавить MBTiles…</string>
+    <string name="manage_layers">Изменить слои</string>
+    <string name="manage_layers_title">Импортированные слои</string>
+    <string name="rename_layer">Переименовать</string>
+    <string name="rename_layer_title">Новое название слоя</string>
+    <string name="rename_ok">Сохранить</string>
+    <string name="rename_empty_error">Название не может быть пустым</string>
     <string name="remove_layer">Удалить слой</string>
-    <string name="remove_layer_title">Удалить импортированный слой</string>
     <string name="layer_removed">Слой «%1$s» удалён</string>
     <string name="mbtiles_default_name">layer</string>
     <string name="mbtiles_imported">Слой «%1$s» добавлен</string>
