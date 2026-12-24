@@ -8,7 +8,7 @@ import kotlin.math.abs
 import kotlin.math.sign
 
 /**
- * MapView с масштабированием колесом мыши.
+ * MapView с масштабированием колесом мыши (и жестом прокрутки тачпада).
  * Зум идёт относительно точки под курсором.
  */
 class WheelZoomMapView @JvmOverloads constructor(
@@ -17,7 +17,6 @@ class WheelZoomMapView @JvmOverloads constructor(
 ) : MapView(context, attrs) {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        android.util.Log.d("WheelZoom", "generic action=${event.actionMasked} vscroll=${event.getAxisValue(MotionEvent.AXIS_VSCROLL)} hscroll=${event.getAxisValue(MotionEvent.AXIS_HSCROLL)} x=${event.x} y=${event.y} buttons=${event.buttonState}")
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
             val scroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             if (scroll != 0f) {
@@ -29,6 +28,8 @@ class WheelZoomMapView @JvmOverloads constructor(
     }
 
     private fun zoomByWheel(scroll: Float, x: Float, y: Float) {
+        // Один щелчок колеса = один шаг зума; сильно дробные значения тачпада
+        // копятся, пока не наберётся шаг, чтобы не зумить на каждый микро-тик.
         pendingWheel += scroll
         val steps = abs(pendingWheel).toInt()
         if (steps == 0) return
