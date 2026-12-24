@@ -3,6 +3,8 @@
     <string name="layer_osm">OSM (стандартная)</string>
     <string name="choose_layer">Выбор слоя карты</string>
     <string name="layer_button_description">Слой карты: %1$s</string>
+    <string name="user_layers">Пользовательские слои</string>
+    <string name="back">Назад</string>
     <string name="add_mbtiles">Добавить MBTiles…</string>
     <string name="manage_layers">Изменить слои</string>
     <string name="manage_layers_title">Импортированные слои</string>

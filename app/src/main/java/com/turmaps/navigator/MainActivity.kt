@@ -62,30 +62,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLayerPicker() {
-        val layers = buildList {
-            addAll(MapLayer.ALL_BUILTINS)
-            addAll(mbtilesStore.list().map { MapLayer.Custom(it) })
+        val customLayers = mbtilesStore.list().map { MapLayer.Custom(it) }
+        val labels = (MapLayer.ALL_BUILTINS.map { layerTitle(it) } + getString(R.string.user_layers))
+            .toTypedArray()
+        val checked = if (currentLayerId.startsWith(MBTILES_PREFIX)) {
+            customLayers.indexOfFirst { it.id == currentLayerId }
+        } else {
+            MapLayer.ALL_BUILTINS.indexOfFirst { it.id == currentLayerId }
         }
-        val customLayers = layers.filterIsInstance<MapLayer.Custom>()
-        val labels = layers.map { layerTitle(it) }.toTypedArray()
-        val checked = layers.indexOfFirst { it.id == currentLayerId }
-        val builder = AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle(R.string.choose_layer)
             .setSingleChoiceItems(labels, checked) { dialog, which ->
-                applyLayer(layers[which])
                 dialog.dismiss()
-            }
-            .setPositiveButton(R.string.add_mbtiles) { _, _ ->
-                openMbtilesDocument.launch(arrayOf("*/*"))
+                if (which < MapLayer.ALL_BUILTINS.size) {
+                    applyLayer(MapLayer.ALL_BUILTINS[which])
+                } else {
+                    showUserLayersPicker()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
 
-        if (customLayers.isNotEmpty()) {
-            builder.setNeutralButton(R.string.manage_layers) { _, _ ->
-                showManagePicker(customLayers)
+    /** Пользовательские слои: выбор активного, добавление MBTiles, переименование и удаление. */
+    private fun showUserLayersPicker() {
+        val customLayers = mbtilesStore.list().map { MapLayer.Custom(it) }
+        val items = buildList {
+            addAll(customLayers.map { layerTitle(it) })
+            add(getString(R.string.add_mbtiles))
+        }.toTypedArray()
+        val checked = customLayers.indexOfFirst { it.id == currentLayerId }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.user_layers)
+            .setSingleChoiceItems(items, checked) { dialog, which ->
+                dialog.dismiss()
+                if (which < customLayers.size) {
+                    applyLayer(customLayers[which])
+                } else {
+                    openMbtilesDocument.launch(arrayOf("*/*"))
+                }
             }
-        }
-        builder.show()
+            .setNeutralButton(R.string.manage_layers) { _, _ ->
+                if (customLayers.isNotEmpty()) showManagePicker(customLayers)
+            }
+            .setNegativeButton(R.string.back) { _, _ -> showLayerPicker() }
+            .show()
     }
 
     /** Выбор кастомного слоя для переименования или удаления (встроенный OSM недоступен). */
@@ -280,6 +301,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val STATE_LAYER = "state_layer"
+        const val MBTILES_PREFIX = "mbtiles:"
         const val DEFAULT_ZOOM = 8.0
         val DEFAULT_CENTER = GeoPoint(44.95, 34.10)
     }
