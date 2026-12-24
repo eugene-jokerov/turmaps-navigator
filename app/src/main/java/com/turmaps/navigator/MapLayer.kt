@@ -1,19 +1,40 @@
 package com.turmaps.navigator
 
+import org.osmdroid.tileprovider.tilesource.ITileSource
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+
 /**
- * Описание слоя карты (тайлового источника) для меню выбора слоя.
- *
- * Название хранится строковым ресурсом, потому что оно видно пользователю.
- * Чтобы добавить локальный слой (архив тайлов/MBTiles), достаточно добавить
- * сюда элемент — меню выбора слоя строится по списку [MapLayers.ALL].
+ * Описание слоя карты (тайлового источника) для меню выбора слоя:
+ * встроенные онлайн-слои и импортированные пользователем файлы MBTiles.
  */
-enum class MapLayer(val titleRes: Int, val tileSource: () -> org.osmdroid.tileprovider.tilesource.ITileSource) {
-    OSM(R.string.layer_osm, { org.osmdroid.tileprovider.tilesource.TileSourceFactory.MAPNIK });
+sealed class MapLayer {
+    /** Устойчивый идентификатор для сохранения выбранного слоя. */
+    abstract val id: String
+
+    /** Встроенный слой osmdroid (OSM). */
+    data class Builtin(
+        val nameRes: Int,
+        val sourceFactory: () -> ITileSource,
+    ) : MapLayer() {
+        override val id: String get() = BUILTIN_PREFIX + nameRes
+    }
+
+    /** Импортированный пользователем MBTiles-слой. */
+    data class Custom(val layer: MbtilesLayer) : MapLayer() {
+        override val id: String get() = layer.id
+    }
 
     companion object {
-        val ALL: List<MapLayer> = entries
-        val DEFAULT: MapLayer = OSM
+        private const val BUILTIN_PREFIX = "builtin:"
 
-        fun fromId(id: Int): MapLayer = entries.firstOrNull { it.ordinal == id } ?: DEFAULT
+        val OSM = Builtin(R.string.layer_osm) { TileSourceFactory.MAPNIK }
+        val ALL_BUILTINS: List<Builtin> = listOf(OSM)
+        val DEFAULT: Builtin = OSM
+
+        /** Восстанавливает встроенный слой по строковому [id] или возвращает [DEFAULT]. */
+        fun builtinFromId(id: String?): Builtin {
+            if (id == null) return DEFAULT
+            return ALL_BUILTINS.firstOrNull { it.id == id } ?: DEFAULT
+        }
     }
 }
