@@ -14,7 +14,7 @@ import org.osmdroid.views.MapView
  */
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var map: MapView
+    private lateinit var map: WheelZoomMapView
     private lateinit var layerButton: MaterialButton
     private var currentLayer: MapLayer = MapLayer.DEFAULT
 
