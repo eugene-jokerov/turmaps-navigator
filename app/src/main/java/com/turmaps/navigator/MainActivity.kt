@@ -64,9 +64,10 @@ class MainActivity : AppCompatActivity() {
             addAll(MapLayer.ALL_BUILTINS)
             addAll(mbtilesStore.list().map { MapLayer.Custom(it) })
         }
+        val customLayers = layers.filterIsInstance<MapLayer.Custom>()
         val labels = layers.map { layerTitle(it) }.toTypedArray()
         val checked = layers.indexOfFirst { it.id == currentLayerId }
-        AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle(R.string.choose_layer)
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 applyLayer(layers[which])
@@ -76,7 +77,41 @@ class MainActivity : AppCompatActivity() {
                 openMbtilesDocument.launch(arrayOf("*/*"))
             }
             .setNegativeButton(android.R.string.cancel, null)
+
+        if (customLayers.isNotEmpty()) {
+            builder.setNeutralButton(R.string.remove_layer) { _, _ ->
+                showRemovePicker(customLayers)
+            }
+        }
+        builder.show()
+    }
+
+    private fun showRemovePicker(customLayers: List<MapLayer.Custom>) {
+        val labels = customLayers.map { layerTitle(it) }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.remove_layer_title)
+            .setItems(labels) { _, which ->
+                val layer = customLayers[which]
+                deleteCustomLayer(layer)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun deleteCustomLayer(mapLayer: MapLayer.Custom) {
+        val layer = mapLayer.layer
+        val wasCurrent = currentLayerId == layer.id
+        if (wasCurrent) {
+            // Сначала переключаем карту на OSM (это освободит архив SQLite),
+            // потом удаляем файл слоя.
+            applyLayer(MapLayer.DEFAULT)
+        }
+        mbtilesStore.delete(layer)
+        Toast.makeText(
+            this,
+            getString(R.string.layer_removed, layer.displayName),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun importMbtiles(uri: Uri) {

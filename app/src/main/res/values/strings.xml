@@ -4,6 +4,9 @@
     <string name="choose_layer">Выбор слоя карты</string>
     <string name="layer_button_description">Слой карты: %1$s</string>
     <string name="add_mbtiles">Добавить MBTiles…</string>
+    <string name="remove_layer">Удалить слой</string>
+    <string name="remove_layer_title">Удалить импортированный слой</string>
+    <string name="layer_removed">Слой «%1$s» удалён</string>
     <string name="mbtiles_default_name">layer</string>
     <string name="mbtiles_imported">Слой «%1$s» добавлен</string>
     <string name="mbtiles_error_not_sqlite">Файл не является базой SQLite</string>
