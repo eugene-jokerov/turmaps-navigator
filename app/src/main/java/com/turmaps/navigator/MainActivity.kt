@@ -62,62 +62,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLayerPicker() {
-        val customLayers = mbtilesStore.list().map { MapLayer.Custom(it) }
-        val labels = (MapLayer.ALL_BUILTINS.map { layerTitle(it) } + getString(R.string.user_layers))
-            .toTypedArray()
-        val checked = if (currentLayerId.startsWith(MBTILES_PREFIX)) {
-            customLayers.indexOfFirst { it.id == currentLayerId }
-        } else {
-            MapLayer.ALL_BUILTINS.indexOfFirst { it.id == currentLayerId }
+        val layers = buildList {
+            addAll(MapLayer.ALL_BUILTINS)
+            addAll(mbtilesStore.list().map { MapLayer.Custom(it) })
         }
+        val labels = layers.map { layerTitle(it) }.toTypedArray()
+        val checked = layers.indexOfFirst { it.id == currentLayerId }
         AlertDialog.Builder(this)
             .setTitle(R.string.choose_layer)
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 dialog.dismiss()
-                if (which < MapLayer.ALL_BUILTINS.size) {
-                    applyLayer(MapLayer.ALL_BUILTINS[which])
-                } else {
-                    showUserLayersPicker()
-                }
+                applyLayer(layers[which])
             }
+            // Пользовательские слои — только управление ими, без выбора активного.
+            .setPositiveButton(R.string.user_layers) { _, _ -> showUserLayersMenu() }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    /** Пользовательские слои: выбор активного, добавление MBTiles, переименование и удаление. */
-    private fun showUserLayersPicker() {
+    /** Управление пользовательскими слоями: добавление, переименование, удаление. */
+    private fun showUserLayersMenu() {
         val customLayers = mbtilesStore.list().map { MapLayer.Custom(it) }
         val items = buildList {
-            addAll(customLayers.map { layerTitle(it) })
             add(getString(R.string.add_mbtiles))
+            addAll(customLayers.map { layerTitle(it) })
         }.toTypedArray()
-        val checked = customLayers.indexOfFirst { it.id == currentLayerId }
         AlertDialog.Builder(this)
             .setTitle(R.string.user_layers)
-            .setSingleChoiceItems(items, checked) { dialog, which ->
-                dialog.dismiss()
-                if (which < customLayers.size) {
-                    applyLayer(customLayers[which])
-                } else {
+            .setItems(items) { _, which ->
+                if (which == 0) {
                     openMbtilesDocument.launch(arrayOf("*/*"))
+                } else {
+                    showLayerActions(customLayers[which - 1])
                 }
             }
-            .setNeutralButton(R.string.manage_layers) { _, _ ->
-                if (customLayers.isNotEmpty()) showManagePicker(customLayers)
-            }
             .setNegativeButton(R.string.back) { _, _ -> showLayerPicker() }
-            .show()
-    }
-
-    /** Выбор кастомного слоя для переименования или удаления (встроенный OSM недоступен). */
-    private fun showManagePicker(customLayers: List<MapLayer.Custom>) {
-        val labels = customLayers.map { layerTitle(it) }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle(R.string.manage_layers_title)
-            .setItems(labels) { _, which ->
-                showLayerActions(customLayers[which])
-            }
-            .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
@@ -301,7 +280,6 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val STATE_LAYER = "state_layer"
-        const val MBTILES_PREFIX = "mbtiles:"
         const val DEFAULT_ZOOM = 8.0
         val DEFAULT_CENTER = GeoPoint(44.95, 34.10)
     }

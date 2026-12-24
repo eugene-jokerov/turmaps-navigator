@@ -6,8 +6,6 @@
     <string name="user_layers">Пользовательские слои</string>
     <string name="back">Назад</string>
     <string name="add_mbtiles">Добавить MBTiles…</string>
-    <string name="manage_layers">Изменить слои</string>
-    <string name="manage_layers_title">Импортированные слои</string>
     <string name="rename_layer">Переименовать</string>
     <string name="rename_layer_title">Новое название слоя</string>
     <string name="rename_ok">Сохранить</string>
