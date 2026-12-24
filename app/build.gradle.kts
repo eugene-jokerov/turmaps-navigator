@@ -38,6 +38,8 @@ dependencies {
     implementation(libs.material)
     implementation(libs.osmdroid.android)
     testImplementation(libs.junit)
+    // Реальная реализация XmlPullParser для unit-тестов (android.jar — заглушки).
+    testImplementation(libs.kxml2)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
 }

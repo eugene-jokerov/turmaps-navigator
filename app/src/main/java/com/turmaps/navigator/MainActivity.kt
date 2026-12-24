@@ -2,6 +2,7 @@ package com.turmaps.navigator
 
 import android.app.AlertDialog
 import android.database.Cursor
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -10,11 +11,17 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import org.osmdroid.tileprovider.MapTileProviderBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Overlay
+import org.osmdroid.views.overlay.Polyline
 
 /**
  * Единственный экран приложения: карта на весь экран, открывается сразу при запуске.
@@ -23,13 +30,23 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var map: WheelZoomMapView
     private lateinit var layerButton: MaterialButton
+    private lateinit var gpxButton: MaterialButton
     private lateinit var mbtilesStore: MbtilesStore
+    private lateinit var gpxStore: GpxStore
     private var currentLayerId: String = MapLayer.DEFAULT.id
+    private val gpxOverlays = mutableListOf<Overlay>()
+    private var gpxImported = false
 
     private val openMbtilesDocument = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) importMbtiles(uri)
+    }
+
+    private val openGpxDocument = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) importGpx(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,7 +55,9 @@ class MainActivity : AppCompatActivity() {
 
         map = findViewById(R.id.map)
         layerButton = findViewById(R.id.layer_button)
+        gpxButton = findViewById(R.id.gpx_button)
         mbtilesStore = MbtilesStore(this)
+        gpxStore = GpxStore(this)
 
         map.setTileSource(TileSourceFactory.MAPNIK)
         map.setMultiTouchControls(true)
@@ -47,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         map.zoomController.setVisibility(CustomZoomButtonsController.Visibility.SHOW_AND_FADEOUT)
 
         layerButton.setOnClickListener { showLayerPicker() }
+        gpxButton.setOnClickListener { onGpxButtonClick() }
 
         val savedLayer = savedInstanceState?.getString(STATE_LAYER) ?: MapLayer.DEFAULT.id
         applyLayerById(savedLayer)
@@ -54,6 +74,14 @@ class MainActivity : AppCompatActivity() {
         val controller = map.controller
         controller.setZoom(DEFAULT_ZOOM)
         controller.setCenter(DEFAULT_CENTER)
+
+        // Восстанавливаем загруженный GPX после перезапуска/пересоздания экрана.
+        val savedGpx = gpxStore.load()
+        if (savedGpx != null) {
+            showGpx(savedGpx, zoomToTrack = savedInstanceState == null)
+        } else {
+            updateGpxButton()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -204,6 +232,117 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun onGpxButtonClick() {
+        if (gpxImported || gpxStore.exists()) {
+            clearGpx()
+        } else {
+            // MIME-тип у GPX зависит от файлового менеджера — открываем любой файл
+            // и проверяем содержимое парсером.
+            openGpxDocument.launch(arrayOf("*/*"))
+        }
+    }
+
+    private fun importGpx(uri: Uri) {
+        Thread {
+            val result = runCatching {
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw java.io.IOException("Cannot open stream for $uri")
+                gpxStore.import(input)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { data ->
+                    showGpx(data, zoomToTrack = true)
+                    Toast.makeText(this, R.string.gpx_imported, Toast.LENGTH_SHORT).show()
+                }.onFailure { error ->
+                    val messageRes = when ((error as? GpxParser.ParseException)?.error) {
+                        GpxParser.ParseError.NOT_GPX -> R.string.gpx_error_not_gpx
+                        GpxParser.ParseError.INVALID_XML -> R.string.gpx_error_invalid_xml
+                        GpxParser.ParseError.NO_POINTS -> R.string.gpx_error_no_points
+                        else -> R.string.gpx_error_io
+                    }
+                    Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun showGpx(data: GpxData, zoomToTrack: Boolean) {
+        removeGpxOverlays()
+
+        if (data.track.isNotEmpty()) {
+            val points = data.track.map { GeoPoint(it.lat, it.lon) }
+            val line = Polyline(map).apply {
+                setPoints(points)
+                outlinePaint.color = ContextCompat.getColor(this@MainActivity, R.color.gpx_track)
+                outlinePaint.strokeWidth = TRACK_STROKE_DP * resources.displayMetrics.density
+            }
+            gpxOverlays.add(line)
+            map.overlays.add(line)
+        }
+
+        val waypointIcon = AppCompatResources.getDrawable(this, R.drawable.ic_waypoint)
+        data.waypoints.forEach { waypoint ->
+            val marker = Marker(map).apply {
+                position = GeoPoint(waypoint.point.lat, waypoint.point.lon)
+                if (waypointIcon != null) icon = waypointIcon
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+            }
+            gpxOverlays.add(marker)
+            map.overlays.add(marker)
+        }
+
+        gpxImported = true
+        updateGpxButton()
+        map.invalidate()
+
+        if (zoomToTrack) zoomToGpx(data)
+    }
+
+    private fun zoomToGpx(data: GpxData) {
+        val all = data.track + data.waypoints.map { it.point }
+        if (all.isEmpty()) return
+        val controller = map.controller
+        if (all.size == 1) {
+            controller.setZoom(DEFAULT_ZOOM)
+            controller.setCenter(GeoPoint(all[0].lat, all[0].lon))
+            return
+        }
+        val north = all.maxOf { it.lat }
+        val south = all.minOf { it.lat }
+        val east = all.maxOf { it.lon }
+        val west = all.minOf { it.lon }
+        val box = BoundingBox(north, east, south, west)
+        map.post {
+            map.zoomToBoundingBox(box, false, TRACK_BOUNDING_PADDING_PX)
+        }
+    }
+
+    private fun clearGpx() {
+        gpxStore.clear()
+        removeGpxOverlays()
+        gpxImported = false
+        updateGpxButton()
+    }
+
+    private fun removeGpxOverlays() {
+        gpxOverlays.forEach { map.overlays.remove(it) }
+        gpxOverlays.clear()
+        map.invalidate()
+    }
+
+    private fun updateGpxButton() {
+        val loaded = gpxImported
+        gpxButton.setIconResource(if (loaded) R.drawable.ic_gpx_clear else R.drawable.ic_gpx_upload)
+        gpxButton.iconTint = ColorStateList.valueOf(
+            ContextCompat.getColor(this, R.color.black),
+        )
+        gpxButton.contentDescription = getString(
+            if (loaded) R.string.gpx_button_clear_description
+            else R.string.gpx_button_load_description,
+        )
+    }
+
     private fun queryDisplayName(uri: Uri): String? {
         var cursor: Cursor? = null
         return try {
@@ -281,6 +420,8 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val STATE_LAYER = "state_layer"
         const val DEFAULT_ZOOM = 8.0
+        const val TRACK_STROKE_DP = 4f
+        const val TRACK_BOUNDING_PADDING_PX = 64
         val DEFAULT_CENTER = GeoPoint(44.95, 34.10)
     }
 }

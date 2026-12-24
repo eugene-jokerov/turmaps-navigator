@@ -18,4 +18,12 @@
     <string name="mbtiles_error_not_mbtiles">В файле нет таблицы tiles — это не MBTiles</string>
     <string name="mbtiles_error_io">Не удалось скопировать файл MBTiles</string>
     <string name="mbtiles_error_open">Не удалось открыть слой MBTiles</string>
+    <string name="gpx_button_load_description">Загрузить GPX-файл</string>
+    <string name="gpx_button_clear_description">Очистить GPX-файл</string>
+    <string name="gpx_imported">GPX загружен</string>
+    <string name="gpx_cleared">GPX очищен</string>
+    <string name="gpx_error_not_gpx">Файл не является GPX</string>
+    <string name="gpx_error_invalid_xml">Не удалось разобрать GPX-файл</string>
+    <string name="gpx_error_no_points">В GPX-файле нет точек трека</string>
+    <string name="gpx_error_io">Не удалось прочитать файл GPX</string>
 </resources>
