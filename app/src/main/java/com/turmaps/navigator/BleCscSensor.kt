@@ -59,11 +59,34 @@ class BleCscSensor(
     private var reconnectScheduled: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val connectTimeoutRunnable = Runnable {
+        connectTimeoutScheduled = false
+        if (!connected && active) {
+            android.util.Log.w(TAG, "connect timeout, retry")
+            closeGatt()
+            scheduleReconnect()
+        }
+    }
+    private var connectTimeoutScheduled = false
+    private var hadConnection = false
+
+    private fun scheduleConnectTimeout() {
+        mainHandler.removeCallbacks(connectTimeoutRunnable)
+        connectTimeoutScheduled = true
+        mainHandler.postDelayed(connectTimeoutRunnable, CONNECT_TIMEOUT_MS)
+    }
+
+    private fun cancelConnectTimeout() {
+        connectTimeoutScheduled = false
+        mainHandler.removeCallbacks(connectTimeoutRunnable)
+    }
+
     private val reconnectRunnable = Runnable {
         reconnectScheduled = false
         val address = connectedAddress
         if (address.isNotEmpty() && active && !connected) {
-            if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+            val limit = if (hadConnection) MAX_RECONNECT_ATTEMPTS else MAX_INITIAL_ATTEMPTS
+            if (reconnectAttempts >= limit) {
                 active = false
                 onReconnectFailed()
                 return@Runnable
@@ -75,23 +98,41 @@ class BleCscSensor(
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             mainHandler.post {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                if (g !== gatt) {
+                    // Колбэк от старого (уже закрытого) соединения — игнорируем.
+                    android.util.Log.w(TAG, "stale callback state=$newState status=$status")
+                    return@post
+                }
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     connected = true
+                    hadConnection = true
                     reconnectAttempts = 0
-                    g.discoverServices()
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    val wasConnected = connected
-                    connected = false
-                    closeGatt()
-                    onDisconnected()
-                    if (wasConnected && active) {
-                        scheduleReconnect()
+                    cancelConnectTimeout()
+                    val ok = g.discoverServices()
+                    if (!ok) {
+                        android.util.Log.w(TAG, "discoverServices failed")
+                        connected = false
+                        closeGatt()
+                        if (active) scheduleReconnect()
                     }
+                } else {
+                    // STATUS 133 (0x85) и другие ошибки GATT: даже если адаптер
+                    // присылает «connected», при статусе != SUCCESS соединение
+                    // бесполезно — закрываем и переподключаемся.
+                    val wasConnected = connected
+                    val wasActive = active
+                    connected = false
+                    cancelConnectTimeout()
+                    closeGatt()
+                    android.util.Log.w(TAG, "state=$newState status=$status wasConnected=$wasConnected")
+                    if (wasConnected) onDisconnected()
+                    if (wasActive) scheduleReconnect()
                 }
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 failAndDisconnect()
                 return
@@ -105,16 +146,27 @@ class BleCscSensor(
             g.setCharacteristicNotification(measurement, true)
             val descriptor = measurement.getDescriptor(CCCD_UUID)
             if (descriptor != null) {
+                val writeResult: Boolean
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    writeResult = g.writeDescriptor(
+                        descriptor,
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
+                    ) == BluetoothGatt.GATT_SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
                     descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     @Suppress("DEPRECATION")
-                    g.writeDescriptor(descriptor)
+                    writeResult = g.writeDescriptor(descriptor)
+                }
+                if (!writeResult) {
+                    android.util.Log.w(TAG, "writeDescriptor failed")
                 }
             }
             mainHandler.post { onConnected(connectedName) }
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            android.util.Log.i(TAG, "descriptor write status=$status")
         }
 
         override fun onCharacteristicChanged(
@@ -138,9 +190,11 @@ class BleCscSensor(
 
     private fun failAndDisconnect() {
         mainHandler.post {
+            val wasActive = active
             closeGatt()
             onError()
             onDisconnected()
+            if (wasActive) scheduleReconnect()
         }
     }
 
@@ -149,6 +203,7 @@ class BleCscSensor(
         active = false
         connected = false
         reconnectScheduled = false
+        cancelConnectTimeout()
         mainHandler.removeCallbacks(reconnectRunnable)
         closeGatt()
     }
@@ -160,8 +215,10 @@ class BleCscSensor(
         previousRevolutions = null
         connected = false
         active = true
+        hadConnection = false
         reconnectAttempts = 0
         reconnectScheduled = false
+        cancelConnectTimeout()
         mainHandler.removeCallbacks(reconnectRunnable)
         closeGatt()
         openConnection(address)
@@ -171,13 +228,15 @@ class BleCscSensor(
         val bluetoothAdapter = adapter ?: return
         val device = bluetoothAdapter.getRemoteDevice(address)
         gatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        scheduleConnectTimeout()
     }
 
     /** Плановая попытка переподключения (с нарастающей задержкой). */
     private fun scheduleReconnect() {
         if (reconnectScheduled) return
         reconnectAttempts++
-        if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+        val limit = if (hadConnection) MAX_RECONNECT_ATTEMPTS else MAX_INITIAL_ATTEMPTS
+        if (reconnectAttempts >= limit) {
             active = false
             onReconnectFailed()
             return
@@ -192,7 +251,7 @@ class BleCscSensor(
         // новое начало отсчёта, и пройденное за паузу не будет учтено.
         previousRevolutions = null
         active = true
-        if (!connected && connectedAddress.isNotEmpty() && !reconnectScheduled) {
+        if (!connected && gatt == null && connectedAddress.isNotEmpty() && !reconnectScheduled) {
             openConnection(connectedAddress)
         }
     }
@@ -258,6 +317,9 @@ class BleCscSensor(
         private const val RECONNECT_BASE_DELAY_MS = 2_000L
         private const val RECONNECT_MAX_DELAY_MS = 15_000L
         private const val MAX_RECONNECT_ATTEMPTS = 8
+        private const val MAX_INITIAL_ATTEMPTS = 3
+        private const val CONNECT_TIMEOUT_MS = 8_000L
+        private const val TAG = "BleCscSensor"
 
         /** Разобрать CSC Measurement; вернуть приращение оборотов или 0. */
         fun parseWheelRevolutionsDelta(

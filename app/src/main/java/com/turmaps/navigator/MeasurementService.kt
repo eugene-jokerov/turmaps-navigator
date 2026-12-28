@@ -210,17 +210,6 @@ class MeasurementService : Service() {
         sensor.connect(address, name)
         dispatchProgress()
         persist()
-
-        // Если за RECONNECT_FALLBACK_MS датчик так и не подключился —
-        // ставим паузу и подсказываем выбрать датчик заново.
-        val watchdog = Runnable {
-            if (!bleConnected && progress.state == TrackPositionTracker.State.RUNNING) {
-                notifyMessage(getString(R.string.sensor_ble_error))
-                pauseInternal()
-            }
-        }
-        bleWatchdog = watchdog
-        mainHandler.postDelayed(watchdog, RECONNECT_FALLBACK_MS)
     }
 
     private fun pause() {
@@ -274,14 +263,6 @@ class MeasurementService : Service() {
         progress = progress.copy(distance = t.distance, state = t.state)
         if (sensor is BleCscSensor) {
             bleConnected = false
-            val watchdog = Runnable {
-                if (!bleConnected && progress.state == TrackPositionTracker.State.RUNNING) {
-                    notifyMessage(getString(R.string.sensor_ble_error))
-                    pauseInternal()
-                }
-            }
-            bleWatchdog = watchdog
-            mainHandler.postDelayed(watchdog, RECONNECT_FALLBACK_MS)
         }
         sensor.start()
         dispatchProgress()
@@ -334,7 +315,6 @@ class MeasurementService : Service() {
             wheelCircumferenceMeters = wheelCircumferenceMeters(),
             onDistance = { delta -> onDistance(delta) },
             onConnected = { connectedName ->
-                bleConnected = true
                 rememberBleDevice(address, connectedName)
                 updateNotification()
             },
