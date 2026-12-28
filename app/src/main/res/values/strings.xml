@@ -47,6 +47,10 @@
     <string name="sensor_ble_csc_tag">CSC</string>
     <string name="sensor_ble_none_found">Устройства не найдены</string>
     <string name="sensor_ble_scan_hint">Выберите датчик скорости (помечен CSC). Если датчик не виден — проверьте, что он в режиме Speed и рядом телефон.</string>
+    <string name="ble_location_off_title">Включите геолокацию</string>
+    <string name="ble_location_off_message">Для поиска Bluetooth-датчиков на Android 10–11 нужно включить геолокацию в настройках. Без неё сканирование не находит устройства.</string>
+    <string name="ble_location_off_settings">Открыть настройки</string>
+    <string name="ble_location_off_resume">После включения геолокации нажмите «Старт» ещё раз.</string>
     <string name="sensor_ble_reconnecting">Переподключение…</string>
     <string name="sensor_ble_disconnected">Связь с датчиком потеряна</string>
     <string name="settings_wheel_menu">Настройки колеса</string>

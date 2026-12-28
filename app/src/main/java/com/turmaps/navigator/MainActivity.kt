@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.database.Cursor
@@ -61,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private var bleScanHandler: Handler? = null
     private var bleScanStopRunnable: Runnable? = null
     private var bleScanCallback: ScanCallback? = null
+    /** Ожидаем, что пользователь включит геолокацию и мы продолжим сканирование. */
+    private var pendingBleScanAfterLocation = false
 
     private val openMbtilesDocument = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -633,6 +636,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // На Android 6–11 сканер BLE не возвращает результатов, если выключена
+        // системная геолокация (даже при выданном разрешении). Предлагаем включить.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isLocationEnabled()) {
+            pendingBleScanAfterLocation = true
+            showLocationOffDialog()
+            return
+        }
+
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val savedAddress = prefs.getString(PREF_BLE_ADDRESS, null)
         val savedName = prefs.getString(PREF_BLE_NAME, null)
@@ -644,6 +655,35 @@ class MainActivity : AppCompatActivity() {
         }
 
         scanForCscDevices(adapter)
+    }
+
+    /** Включена ли системная геолокация (нужна для BLE-сканирования на Android 6–11). */
+    private fun isLocationEnabled(): Boolean {
+        val lm = getSystemService(LOCATION_SERVICE) as? android.location.LocationManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            @Suppress("DEPRECATION")
+            (lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER))
+        }
+    }
+
+    private fun showLocationOffDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.ble_location_off_title)
+            .setMessage(R.string.ble_location_off_message)
+            .setPositiveButton(R.string.ble_location_off_settings) { _, _ ->
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                } catch (_: Throwable) {
+                    Toast.makeText(this, R.string.ble_location_off_resume, Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                pendingBleScanAfterLocation = false
+            }
+            .show()
     }
 
     /** Автопереподключение к последнему датчику с откатом к сканированию. */
@@ -877,7 +917,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun connectBleSensor(address: String, name: String) {
         Toast.makeText(this, R.string.sensor_ble_connecting, Toast.LENGTH_SHORT).show()
-        rememberBleDevice(address, name)
         val sensor = BleCscSensor(
             context = this,
             wheelCircumferenceMeters = wheelCircumferenceMeters(),
@@ -885,6 +924,8 @@ class MainActivity : AppCompatActivity() {
             onConnected = { connectedName ->
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
+                    // Запоминаем датчик только после успешного подключения.
+                    rememberBleDevice(address, connectedName)
                     Toast.makeText(
                         this,
                         getString(R.string.sensor_ble_connected, connectedName),
@@ -1038,6 +1079,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         map.onResume()
+        if (pendingBleScanAfterLocation) {
+            pendingBleScanAfterLocation = false
+            if (isLocationEnabled()) {
+                startBleScan()
+            }
+        }
     }
 
     override fun onPause() {
