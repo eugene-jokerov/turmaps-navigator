@@ -603,7 +603,10 @@ class MainActivity : AppCompatActivity() {
                 ),
             ) { _, which ->
                 if (which == 0) {
+                    // Разрешение ACTIVITY_RECOGNITION нужно только для аппаратного
+                    // шагомера; fallback по акселерометру работает без него.
                     if (StepSensorSource.needsPermission() &&
+                        StepSensorSource.hasHardwareStepSensor(this) &&
                         ContextCompat.checkSelfPermission(
                             this,
                             Manifest.permission.ACTIVITY_RECOGNITION,
@@ -1001,6 +1004,9 @@ class MainActivity : AppCompatActivity() {
             }
             activeSensor = step
             step.start()
+            if (step.isUsingAccelerometer()) {
+                Toast.makeText(this, R.string.sensor_accelerometer_fallback, Toast.LENGTH_LONG).show()
+            }
         }
         updateStartButton()
         updatePointerFromTracker()

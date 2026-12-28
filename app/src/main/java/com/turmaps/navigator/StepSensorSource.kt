@@ -12,7 +12,9 @@ import android.os.Build
  *
  * Использует [Sensor.TYPE_STEP_COUNTER] (суммарные шаги с загрузки; разница
  * между замерами), а если его нет — [Sensor.TYPE_STEP_DETECTOR] (событие на
- * каждый шаг). Каждый шаг = [TrackGeometry.STEP_METERS] метров.
+ * каждый шаг). Если аппаратного шагомера на устройстве нет вообще —
+ * считает шаги по акселерометру ([AccelerometerStepDetector], менее точно).
+ * Каждый шаг = [stepLengthMeters] метров.
  */
 class StepSensorSource(
     context: Context,
@@ -25,10 +27,17 @@ class StepSensorSource(
 
     private val stepCounter: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
     private val stepDetector: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    private val accelerometer: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
-    /** Наличие хотя бы одного датчика шагов. */
+    /** Есть ли источник шагов: аппаратный счётчик/детектор или акселерометр. */
     val available: Boolean
-        get() = stepCounter != null || stepDetector != null
+        get() = stepCounter != null || stepDetector != null || accelerometer != null
+
+    /** Fallback-детектор шагов по акселерометру (используется, если нет аппаратного). */
+    private val accelerometerDetector = AccelerometerStepDetector()
+
+    /** Активный сценарий этого запуска: аппаратный шагомер или акселерометр. */
+    private var usingAccelerometer: Boolean = false
 
     private var started = false
     private var previousCounter: Float? = null
@@ -52,6 +61,17 @@ class StepSensorSource(
                 Sensor.TYPE_STEP_DETECTOR -> {
                     onDistance(stepLengthMeters)
                 }
+                Sensor.TYPE_ACCELEROMETER -> {
+                    val v = event.values
+                    if (v == null || v.size < 3) return
+                    val stepped = accelerometerDetector.onSample(
+                        x = v[0],
+                        y = v[1],
+                        z = v[2],
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                    if (stepped) onDistance(stepLengthMeters)
+                }
             }
         }
 
@@ -64,10 +84,18 @@ class StepSensorSource(
      */
     override fun start() {
         if (started) return
-        val sensor = stepCounter ?: stepDetector ?: return
+        val sensor = stepCounter ?: stepDetector ?: accelerometer ?: return
+        usingAccelerometer = (stepCounter == null && stepDetector == null)
         started = true
         previousCounter = null
-        sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        if (usingAccelerometer) accelerometerDetector.reset()
+        val rate = if (usingAccelerometer) {
+            // Для выделения шагов нужна частота повыше.
+            SensorManager.SENSOR_DELAY_GAME
+        } else {
+            SensorManager.SENSOR_DELAY_NORMAL
+        }
+        sensorManager.registerListener(listener, sensor, rate)
     }
 
     override fun stop() {
@@ -75,13 +103,29 @@ class StepSensorSource(
         started = false
         sensorManager.unregisterListener(listener)
         previousCounter = null
+        if (usingAccelerometer) accelerometerDetector.reset()
     }
 
     fun isStarted(): Boolean = started
+
+    /** true, если сейчас используется расчёт по акселерометру (нет аппаратного шагомера). */
+    fun isUsingAccelerometer(): Boolean = usingAccelerometer
 
     companion object {
         /** Требуется ли запрос разрешения ACTIVITY_RECOGNITION (Android 10+, API 29). */
         fun needsPermission(): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        /**
+         * Есть ли на устройстве аппаратный шагомер (счётчик или детектор).
+         * Разрешение ACTIVITY_RECOGNITION нужно только для него; для fallback
+         * по акселерометру разрешение не требуется.
+         */
+        fun hasHardwareStepSensor(context: Context): Boolean {
+            val sm = context.applicationContext
+                .getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
+            return sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null ||
+                sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null
+        }
     }
 }

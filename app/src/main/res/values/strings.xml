@@ -36,6 +36,7 @@
     <string name="sensor_step_counter">Шагомер</string>
     <string name="sensor_ble_speed">Датчик скорости велосипеда (BLE)</string>
     <string name="sensor_no_step_counter">Встроенный шагомер не найден</string>
+    <string name="sensor_accelerometer_fallback">Аппаратного шагомера нет — считаю шаги по акселерометру (приблизительно)</string>
     <string name="sensor_no_ble_support">Bluetooth не поддерживается</string>
     <string name="sensor_ble_scan_title">Выбор BLE-датчика</string>
     <string name="sensor_ble_scan_empty">Устройства не найдены</string>
