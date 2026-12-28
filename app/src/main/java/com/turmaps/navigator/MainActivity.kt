@@ -45,7 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gpxButton: MaterialButton
     private lateinit var measureControls: android.view.View
     private lateinit var startButton: MaterialButton
-    private lateinit var stopButton: MaterialButton
+    private lateinit var settingsButton: MaterialButton
     private lateinit var pointerView: TrackPointerView
     private lateinit var mbtilesStore: MbtilesStore
     private lateinit var gpxStore: GpxStore
@@ -105,7 +105,7 @@ class MainActivity : AppCompatActivity() {
         gpxButton = findViewById(R.id.gpx_button)
         measureControls = findViewById(R.id.measure_controls)
         startButton = findViewById(R.id.start_button)
-        stopButton = findViewById(R.id.stop_button)
+        settingsButton = findViewById(R.id.settings_button)
         pointerView = findViewById(R.id.track_pointer)
         mbtilesStore = MbtilesStore(this)
         gpxStore = GpxStore(this)
@@ -119,13 +119,7 @@ class MainActivity : AppCompatActivity() {
         layerButton.setOnClickListener { showLayerPicker() }
         gpxButton.setOnClickListener { onGpxButtonClick() }
         startButton.setOnClickListener { onStartButtonClick() }
-        stopButton.setOnClickListener { onStopButtonClick() }
-
-        // Настройка окружности колеса: долгое нажатие на кнопку Старт.
-        startButton.setOnLongClickListener {
-            showWheelSettingsDialog()
-            true
-        }
+        settingsButton.setOnClickListener { showSettingsDialog() }
 
         // Указатель: перетаскивание по треку.
         pointerView.onDragStart = {
@@ -908,6 +902,20 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun showSettingsDialog() {
+        val wheelMm = (wheelCircumferenceMeters() * 1000).toInt()
+        val items = arrayOf(
+            getString(R.string.settings_wheel_title),
+            getString(R.string.settings_wheel_summary, wheelMm),
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_title)
+            .setItems(items) { _, which ->
+                if (which == 0) showWheelSettingsDialog()
+            }
+            .show()
+    }
+
     private fun showWheelSettingsDialog() {
         val input = EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
@@ -1019,15 +1027,6 @@ class MainActivity : AppCompatActivity() {
         activeSource = source
         activeSensor = sensor
         sensor.start()
-        updateStartButton()
-        updatePointerFromTracker()
-    }
-
-    private fun onStopButtonClick() {
-        stopActiveSensor()
-        val t = tracker ?: return
-        t.stop()
-        activeSource = SensorSource.STEP
         updateStartButton()
         updatePointerFromTracker()
     }
