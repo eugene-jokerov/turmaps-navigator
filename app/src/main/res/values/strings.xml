@@ -34,6 +34,11 @@
     <string name="settings_button_description">Настройки</string>
     <string name="settings_title">Настройки</string>
     <string name="settings_wheel_summary">Окружность колеса: %1$d мм</string>
+    <string name="settings_step_summary">Длина шага: %1$s м</string>
+    <string name="settings_step_title">Длина шага, м</string>
+    <string name="settings_step_ok">Сохранить</string>
+    <string name="settings_step_invalid">Введите число от 0.3 до 1.5 м</string>
+    <string name="settings_step_menu">Длина шага</string>
     <string name="choose_sensor_title">Источник расстояния</string>
     <string name="sensor_step_counter">Шагомер</string>
     <string name="sensor_ble_speed">Датчик скорости велосипеда (BLE)</string>

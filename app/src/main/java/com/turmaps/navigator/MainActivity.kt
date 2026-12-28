@@ -183,7 +183,7 @@ class MainActivity : AppCompatActivity() {
                 // потребует повторного подключения (выбор датчика), поэтому
                 // восстанавливаем только шагомер; BLE-сессия сбрасывается в паузу.
                 if (source == SensorSource.STEP) {
-                    val step = StepSensorSource(this, TrackGeometry.STEP_METERS) { delta -> onSensorDistance(delta) }
+                    val step = StepSensorSource(this, stepLengthMeters()) { delta -> onSensorDistance(delta) }
                     if (step.available) {
                         activeSensor = step
                         if (state == TrackPositionTracker.State.RUNNING) step.start()
@@ -902,17 +902,57 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun stepLengthMeters(): Double {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val meters = prefs.getFloat(PREF_STEP_METERS, 0f).toDouble()
+        return if (meters > 0.0) meters else TrackGeometry.STEP_METERS
+    }
+
     private fun showSettingsDialog() {
         val wheelMm = (wheelCircumferenceMeters() * 1000).toInt()
+        val stepText = String.format(java.util.Locale.US, "%.2f", stepLengthMeters())
         val items = arrayOf(
-            getString(R.string.settings_wheel_title),
             getString(R.string.settings_wheel_summary, wheelMm),
+            getString(R.string.settings_step_summary, stepText),
         )
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
             .setItems(items) { _, which ->
-                if (which == 0) showWheelSettingsDialog()
+                when (which) {
+                    0 -> showWheelSettingsDialog()
+                    1 -> showStepLengthSettingsDialog()
+                }
             }
+            .show()
+    }
+
+    private fun showStepLengthSettingsDialog() {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format(java.util.Locale.US, "%.2f", stepLengthMeters()))
+            setSelection(text.length)
+        }
+        val container = FrameLayout(this).apply {
+            val padding = (20 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding / 2, padding, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_step_title)
+            .setView(container)
+            .setPositiveButton(R.string.settings_step_ok) { _, _ ->
+                val text = input.text.toString().replace(',', '.')
+                val meters = text.toDoubleOrNull()
+                if (meters == null || meters !in 0.3..1.5) {
+                    Toast.makeText(this, R.string.settings_step_invalid, Toast.LENGTH_SHORT).show()
+                } else {
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putFloat(PREF_STEP_METERS, meters.toFloat())
+                        .apply()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
@@ -1003,7 +1043,7 @@ class MainActivity : AppCompatActivity() {
         t.start()
         activeSource = source
         if (source == SensorSource.STEP) {
-            val step = StepSensorSource(this, TrackGeometry.STEP_METERS) { delta -> onSensorDistance(delta) }
+            val step = StepSensorSource(this, stepLengthMeters()) { delta -> onSensorDistance(delta) }
             if (!step.available) {
                 Toast.makeText(this, R.string.sensor_no_step_counter, Toast.LENGTH_LONG).show()
                 t.stop()
@@ -1130,6 +1170,7 @@ class MainActivity : AppCompatActivity() {
         const val STATE_SOURCE = "state_source"
         const val PREFS_NAME = "turmaps_prefs"
         const val PREF_WHEEL_MM = "wheel_mm"
+        const val PREF_STEP_METERS = "step_meters"
         const val PREF_BLE_ADDRESS = "ble_address"
         const val PREF_BLE_NAME = "ble_name"
         const val RECONNECT_FALLBACK_MS = 8_000L
