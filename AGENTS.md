@@ -15,7 +15,9 @@
     - [TrackPositionTracker.kt](app/src/main/java/com/turmaps/navigator/TrackPositionTracker.kt) — состояние движения указателя (IDLE/RUNNING/PAUSED), пройденное расстояние; чистая логика.
     - [DistanceSensor.kt](app/src/main/java/com/turmaps/navigator/DistanceSensor.kt) — интерфейс источника приращений `DistanceSensor` + `SensorSource { STEP, BLE }`.
     - [StepSensorSource.kt](app/src/main/java/com/turmaps/navigator/StepSensorSource.kt) — `TYPE_STEP_COUNTER` с fallback на `TYPE_STEP_DETECTOR`, шаг 0.70 м.
-    - [BleCscSensor.kt](app/src/main/java/com/turmaps/navigator/BleCscSensor.kt) — CSC Service (0x1816), CSC Measurement (0x2A5B), обороты × 2.31 м.
+    - [BleCscSensor.kt](app/src/main/java/com/turmaps/navigator/BleCscSensor.kt) — CSC Service (0x1816), CSC Measurement (0x2A5B), обороты × окружность колеса (по умолчанию 2.31 м); переподключение при обрыве.
+    - Сканирование BLE фильтрует устройства по advertising-сервису CSC (0x1816); последний датчик сохраняется в SharedPreferences, при повторном выборе BLE — автопереподключение (с откатом к сканированию через 8 с).
+    - Окружность колеса настраивается (долгое нажатие на кнопку Старт → «Окружность колеса, мм»), хранится в SharedPreferences.
     - [TrackPointerView.kt](app/src/main/java/com/turmaps/navigator/TrackPointerView.kt) — указатель поверх карты, перетаскивание (долгое нажатие + drag).
     - Кнопки Старт/Стоп/Пауза — колонка под кнопкой GPX (видны только при загруженном треке); измерение работает только на переднем плане (при `onPause` — пауза), состояние сохраняется в `savedInstanceState` (поворот экрана).
     - BLE после поворота экрана переподключается заново (выбор датчика); шагомер восстанавливается автоматически.

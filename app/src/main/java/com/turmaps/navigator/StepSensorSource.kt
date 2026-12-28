@@ -16,6 +16,7 @@ import android.os.Build
  */
 class StepSensorSource(
     context: Context,
+    private val stepLengthMeters: Double = TrackGeometry.STEP_METERS,
     private val onDistance: (Double) -> Unit,
 ) : DistanceSensor {
 
@@ -44,12 +45,12 @@ class StepSensorSource(
                     if (previous != null) {
                         val delta = total - previous
                         if (delta > 0f) {
-                            onDistance(delta.toDouble() * TrackGeometry.STEP_METERS)
+                            onDistance(delta.toDouble() * stepLengthMeters)
                         }
                     }
                 }
                 Sensor.TYPE_STEP_DETECTOR -> {
-                    onDistance(TrackGeometry.STEP_METERS)
+                    onDistance(stepLengthMeters)
                 }
             }
         }

@@ -121,6 +121,12 @@ class MainActivity : AppCompatActivity() {
         stopButton.setOnClickListener { onStopButtonClick() }
         pauseButton.setOnClickListener { onPauseButtonClick() }
 
+        // Настройка окружности колеса: долгое нажатие на кнопку Старт.
+        startButton.setOnLongClickListener {
+            showWheelSettingsDialog()
+            true
+        }
+
         // Указатель: перетаскивание по треку.
         pointerView.onDragStart = {
             map.setMultiTouchControls(false)
@@ -183,7 +189,7 @@ class MainActivity : AppCompatActivity() {
                 // потребует повторного подключения (выбор датчика), поэтому
                 // восстанавливаем только шагомер; BLE-сессия сбрасывается в паузу.
                 if (source == SensorSource.STEP) {
-                    val step = StepSensorSource(this) { delta -> onSensorDistance(delta) }
+                    val step = StepSensorSource(this, TrackGeometry.STEP_METERS) { delta -> onSensorDistance(delta) }
                     if (step.available) {
                         activeSensor = step
                         if (state == TrackPositionTracker.State.RUNNING) step.start()
@@ -627,6 +633,76 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val savedAddress = prefs.getString(PREF_BLE_ADDRESS, null)
+        val savedName = prefs.getString(PREF_BLE_NAME, null)
+        if (!savedAddress.isNullOrEmpty()) {
+            // Пробуем автопереподключиться к последнему датчику; если он не
+            // ответит — показываем обычный список устройств.
+            attemptReconnectOrScan(savedAddress, savedName ?: savedAddress, adapter)
+            return
+        }
+
+        scanForCscDevices(adapter)
+    }
+
+    /** Автопереподключение к последнему датчику с откатом к сканированию. */
+    private fun attemptReconnectOrScan(
+        address: String,
+        name: String,
+        adapter: BluetoothAdapter,
+    ) {
+        var fallbackShown = false
+        val handler = Handler(Looper.getMainLooper())
+        val fallback = Runnable {
+            if (!fallbackShown) {
+                fallbackShown = true
+                disconnectBleIfAny()
+                scanForCscDevices(adapter)
+            }
+        }
+        handler.postDelayed(fallback, RECONNECT_FALLBACK_MS)
+
+        val sensor = BleCscSensor(
+            context = this,
+            wheelCircumferenceMeters = wheelCircumferenceMeters(),
+            onDistance = { delta -> onSensorDistance(delta) },
+            onConnected = { connectedName ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!fallbackShown) {
+                        handler.removeCallbacks(fallback)
+                        Toast.makeText(
+                            this,
+                            getString(R.string.sensor_ble_connected, connectedName),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            onDisconnected = { },
+            onError = { },
+            onReconnectFailed = {
+                runOnUiThread { fallback.run() }
+            },
+        )
+        if (!sensor.supported) {
+            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
+            return
+        }
+        startMeasurementWithSensor(SensorSource.BLE, sensor)
+        sensor.connect(address, name)
+    }
+
+    private fun disconnectBleIfAny() {
+        val sensor = activeSensor
+        if (sensor is BleCscSensor) {
+            sensor.disconnect()
+        }
+        activeSensor = null
+    }
+
+    private fun scanForCscDevices(adapter: BluetoothAdapter) {
         val found = LinkedHashMap<String, String>() // address -> name
         val listView = android.widget.ListView(this)
         val listAdapter = android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
@@ -652,6 +728,7 @@ class MainActivity : AppCompatActivity() {
                 val device = result.device ?: return
                 val address = device.address ?: return
                 val name = device.name ?: result.scanRecord?.deviceName ?: getString(R.string.sensor_ble_unknown)
+                if (!supportsCsc(result.scanRecord)) return
                 if (!found.containsKey(address)) {
                     found[address] = name
                     listAdapter.add(name)
@@ -671,6 +748,10 @@ class MainActivity : AppCompatActivity() {
         val stopRunnable = object : Runnable {
             override fun run() {
                 stopBleScan(adapter, callback)
+                if (found.isEmpty()) {
+                    listAdapter.add(getString(R.string.sensor_ble_no_csc))
+                    listAdapter.notifyDataSetChanged()
+                }
             }
         }
         mainHandler.postDelayed(stopRunnable, 15_000L)
@@ -680,6 +761,13 @@ class MainActivity : AppCompatActivity() {
         }
         bleScanHandler = mainHandler
         bleScanStopRunnable = stopRunnable
+    }
+
+    /** Поддерживает ли найденное устройство профиль CSC (0x1816) в advertising-данных. */
+    private fun supportsCsc(record: android.bluetooth.le.ScanRecord?): Boolean {
+        if (record == null) return false
+        val uuids = record.serviceUuids ?: return false
+        return uuids.any { it.uuid == BleCscSensor.CSC_SERVICE_UUID }
     }
 
     private fun stopBleScan(adapter: BluetoothAdapter, callback: ScanCallback) {
@@ -702,10 +790,53 @@ class MainActivity : AppCompatActivity() {
         bleScanStopRunnable = null
     }
 
+    private fun wheelCircumferenceMeters(): Double {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val mm = prefs.getInt(PREF_WHEEL_MM, 0)
+        return if (mm > 0) mm / 1000.0 else TrackGeometry.WHEEL_CIRCUMFERENCE_METERS
+    }
+
+    private fun rememberBleDevice(address: String, name: String) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(PREF_BLE_ADDRESS, address)
+            .putString(PREF_BLE_NAME, name)
+            .apply()
+    }
+
+    private fun showWheelSettingsDialog() {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText((wheelCircumferenceMeters() * 1000).toInt().toString())
+            setSelection(text.length)
+        }
+        val container = FrameLayout(this).apply {
+            val padding = (20 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding / 2, padding, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_wheel_title)
+            .setView(container)
+            .setPositiveButton(R.string.settings_wheel_ok) { _, _ ->
+                val mm = input.text.toString().toIntOrNull()
+                if (mm == null || mm !in 500..4000) {
+                    Toast.makeText(this, R.string.settings_wheel_invalid, Toast.LENGTH_SHORT).show()
+                } else {
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putInt(PREF_WHEEL_MM, mm)
+                        .apply()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     private fun connectBleSensor(address: String, name: String) {
         Toast.makeText(this, R.string.sensor_ble_connecting, Toast.LENGTH_SHORT).show()
+        rememberBleDevice(address, name)
         val sensor = BleCscSensor(
             context = this,
+            wheelCircumferenceMeters = wheelCircumferenceMeters(),
             onDistance = { delta -> onSensorDistance(delta) },
             onConnected = { connectedName ->
                 runOnUiThread {
@@ -717,7 +848,15 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             },
-            onDisconnected = { },
+            onDisconnected = {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val t = tracker ?: return@runOnUiThread
+                    if (activeSensor != null && t.state == TrackPositionTracker.State.RUNNING) {
+                        Toast.makeText(this, R.string.sensor_ble_reconnecting, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
             onError = {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
@@ -750,7 +889,7 @@ class MainActivity : AppCompatActivity() {
         t.start()
         activeSource = source
         if (source == SensorSource.STEP) {
-            val step = StepSensorSource(this) { delta -> onSensorDistance(delta) }
+            val step = StepSensorSource(this, TrackGeometry.STEP_METERS) { delta -> onSensorDistance(delta) }
             if (!step.available) {
                 Toast.makeText(this, R.string.sensor_no_step_counter, Toast.LENGTH_LONG).show()
                 t.stop()
@@ -802,8 +941,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopActiveSensor() {
-        activeSensor?.stop()
+        val sensor = activeSensor
         activeSensor = null
+        if (sensor is BleCscSensor) {
+            sensor.disconnect()
+        } else {
+            sensor?.stop()
+        }
     }
 
     private fun stopMeasurement() {
@@ -876,6 +1020,11 @@ class MainActivity : AppCompatActivity() {
         const val STATE_DISTANCE = "state_distance"
         const val STATE_STATE = "state_state"
         const val STATE_SOURCE = "state_source"
+        const val PREFS_NAME = "turmaps_prefs"
+        const val PREF_WHEEL_MM = "wheel_mm"
+        const val PREF_BLE_ADDRESS = "ble_address"
+        const val PREF_BLE_NAME = "ble_name"
+        const val RECONNECT_FALLBACK_MS = 8_000L
         const val DEFAULT_ZOOM = 8.0
         const val TRACK_STROKE_DP = 4f
         const val TRACK_BOUNDING_PADDING_PX = 64

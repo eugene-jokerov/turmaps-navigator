@@ -44,6 +44,15 @@
     <string name="sensor_ble_error">Не удалось подключиться к датчику</string>
     <string name="sensor_ble_stop_scan">Остановить поиск</string>
     <string name="sensor_ble_unknown">BLE-устройство</string>
+    <string name="sensor_ble_no_csc">Не найдено устройств с профилем CSC</string>
+    <string name="sensor_ble_reconnecting">Переподключение…</string>
+    <string name="sensor_ble_disconnected">Связь с датчиком потеряна</string>
+    <string name="settings_wheel_menu">Настройки колеса</string>
+    <string name="settings_wheel_title">Окружность колеса, мм</string>
+    <string name="settings_wheel_hint">Например, 2310</string>
+    <string name="settings_wheel_ok">Сохранить</string>
+    <string name="settings_wheel_invalid">Введите число от 500 до 4000 мм</string>
+    <string name="settings_wheel_description">Настройки колеса</string>
     <string name="permission_activity_recognition_explanation">Для подсчёта шагов нужно разрешение на распознавание активности.</string>
     <string name="permission_bluetooth_explanation">Для работы с BLE-датчиком нужно разрешение на Bluetooth.</string>
 </resources>

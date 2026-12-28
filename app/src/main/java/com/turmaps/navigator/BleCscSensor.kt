@@ -21,15 +21,20 @@ import java.util.UUID
  *
  * Разбирает поле Wheel Revolution Data (cumulative revolutions + last wheel
  * event time) и каждое изменение числа оборотов переводит в расстояние:
- * оборот × [TrackGeometry.WHEEL_CIRCUMFERENCE_METERS].
+ * оборот × [wheelCircumferenceMeters].
+ *
+ * Поддерживает переподключение при обрыве связи и реконнект при первой
+ * попытке подключения к известному датчику.
  */
 @SuppressLint("MissingPermission")
 class BleCscSensor(
     context: Context,
+    private val wheelCircumferenceMeters: Double = TrackGeometry.WHEEL_CIRCUMFERENCE_METERS,
     private val onDistance: (Double) -> Unit,
     private val onConnected: (name: String) -> Unit,
     private val onDisconnected: () -> Unit,
     private val onError: () -> Unit,
+    private val onReconnectFailed: () -> Unit = {},
 ) : DistanceSensor {
 
     private val appContext = context.applicationContext
@@ -46,20 +51,43 @@ class BleCscSensor(
 
     private var gatt: BluetoothGatt? = null
     private var connectedName: String = ""
+    private var connectedAddress: String = ""
     private var previousRevolutions: Long? = null
     private var active: Boolean = false
-    private var notifying: Boolean = false
+    private var connected: Boolean = false
+    private var reconnectAttempts: Int = 0
+    private var reconnectScheduled: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingDistances = ArrayDeque<Double>()
+
+    private val reconnectRunnable = Runnable {
+        reconnectScheduled = false
+        val address = connectedAddress
+        if (address.isNotEmpty() && active && !connected) {
+            if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+                active = false
+                onReconnectFailed()
+                return@Runnable
+            }
+            openConnection(address)
+        }
+    }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             mainHandler.post {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    connected = true
+                    reconnectAttempts = 0
                     g.discoverServices()
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    val wasConnected = connected
+                    connected = false
                     closeGatt()
                     onDisconnected()
+                    if (wasConnected && active) {
+                        scheduleReconnect()
+                    }
                 }
             }
         }
@@ -87,7 +115,6 @@ class BleCscSensor(
                     g.writeDescriptor(descriptor)
                 }
             }
-            notifying = true
             mainHandler.post { onConnected(connectedName) }
         }
 
@@ -118,23 +145,56 @@ class BleCscSensor(
         }
     }
 
+    /** Принудительно разорвать связь и отменить переподключение. */
+    fun disconnect() {
+        active = false
+        connected = false
+        reconnectScheduled = false
+        mainHandler.removeCallbacks(reconnectRunnable)
+        closeGatt()
+    }
+
     /** Подключается к BLE-устройству по адресу [address]. */
     fun connect(address: String, name: String) {
-        val bluetoothAdapter = adapter ?: return
+        connectedAddress = address
         connectedName = name
         previousRevolutions = null
-        notifying = false
+        connected = false
         active = true
+        reconnectAttempts = 0
+        reconnectScheduled = false
+        mainHandler.removeCallbacks(reconnectRunnable)
         closeGatt()
+        openConnection(address)
+    }
+
+    private fun openConnection(address: String) {
+        val bluetoothAdapter = adapter ?: return
         val device = bluetoothAdapter.getRemoteDevice(address)
         gatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
+    /** Плановая попытка переподключения (с нарастающей задержкой). */
+    private fun scheduleReconnect() {
+        if (reconnectScheduled) return
+        reconnectAttempts++
+        if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
+            active = false
+            onReconnectFailed()
+            return
+        }
+        reconnectScheduled = true
+        val delay = (RECONNECT_BASE_DELAY_MS * reconnectAttempts).coerceAtMost(RECONNECT_MAX_DELAY_MS)
+        mainHandler.postDelayed(reconnectRunnable, delay)
+    }
+
     override fun start() {
         active = true
-        notifying = true
         mainHandler.post {
             if (active) flushPending()
+        }
+        if (!connected && connectedAddress.isNotEmpty() && !reconnectScheduled) {
+            openConnection(connectedAddress)
         }
     }
 
@@ -142,7 +202,6 @@ class BleCscSensor(
         // На паузе подписку на уведомления не снимаем, чтобы соединение не
         // разрывалось: просто копим приращения, пока измерение не возобновят.
         active = false
-        notifying = false
     }
 
     private fun closeGatt() {
@@ -176,7 +235,7 @@ class BleCscSensor(
         previousRevolutions = revolutions
         if (previous == null) return
         if (revolutions <= previous) return
-        val meters = (revolutions - previous).toDouble() * TrackGeometry.WHEEL_CIRCUMFERENCE_METERS
+        val meters = (revolutions - previous).toDouble() * wheelCircumferenceMeters
         mainHandler.post {
             if (active) {
                 flushPending()
@@ -205,5 +264,20 @@ class BleCscSensor(
         val CSC_MEASUREMENT_UUID: UUID = UUID.fromString("00002a5b-0000-1000-8000-00805f9b34fb")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private const val FLAG_WHEEL_REVOLUTION_DATA = 1
+        private const val RECONNECT_BASE_DELAY_MS = 2_000L
+        private const val RECONNECT_MAX_DELAY_MS = 15_000L
+        private const val MAX_RECONNECT_ATTEMPTS = 8
+
+        /** Разобрать CSC Measurement; вернуть приращение оборотов или 0. */
+        fun parseWheelRevolutionsDelta(
+            flags: Int,
+            previousRevolutions: Long?,
+            revolutions: Long,
+        ): Long {
+            if (flags and FLAG_WHEEL_REVOLUTION_DATA == 0) return 0
+            if (previousRevolutions == null) return 0
+            if (revolutions <= previousRevolutions) return 0
+            return revolutions - previousRevolutions
+        }
     }
 }
