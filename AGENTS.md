@@ -10,6 +10,15 @@
 - **Зависимости:** androidx appcompat/core-ktx, material, `org.osmdroid:osmdroid-android:6.1.20`.
 - **Пакет:** `com.turmaps.navigator`
 - **Разделение слоёв:** логику сенсоров (шагомер, магнитометр/акселерометр), расчёт координат (Dead Reckoning) и работу с BLE выносить в отдельные классы/менеджеры, не смешивать с кодом Activity/Fragment.
+- **Движение по треку:**
+    - [TrackGeometry.kt](app/src/main/java/com/turmaps/navigator/TrackGeometry.kt) — чистая геометрия трека (длина, `pointAt`, `nearestOnTrack`), константы `STEP_METERS = 0.70`, `WHEEL_CIRCUMFERENCE_METERS = 2.31` (29" колесо). Тестируется на JVM.
+    - [TrackPositionTracker.kt](app/src/main/java/com/turmaps/navigator/TrackPositionTracker.kt) — состояние движения указателя (IDLE/RUNNING/PAUSED), пройденное расстояние; чистая логика.
+    - [DistanceSensor.kt](app/src/main/java/com/turmaps/navigator/DistanceSensor.kt) — интерфейс источника приращений `DistanceSensor` + `SensorSource { STEP, BLE }`.
+    - [StepSensorSource.kt](app/src/main/java/com/turmaps/navigator/StepSensorSource.kt) — `TYPE_STEP_COUNTER` с fallback на `TYPE_STEP_DETECTOR`, шаг 0.70 м.
+    - [BleCscSensor.kt](app/src/main/java/com/turmaps/navigator/BleCscSensor.kt) — CSC Service (0x1816), CSC Measurement (0x2A5B), обороты × 2.31 м.
+    - [TrackPointerView.kt](app/src/main/java/com/turmaps/navigator/TrackPointerView.kt) — указатель поверх карты, перетаскивание (долгое нажатие + drag).
+    - Кнопки Старт/Стоп/Пауза — колонка под кнопкой GPX (видны только при загруженном треке); измерение работает только на переднем плане (при `onPause` — пауза), состояние сохраняется в `savedInstanceState` (поворот экрана).
+    - BLE после поворота экрана переподключается заново (выбор датчика); шагомер восстанавливается автоматически.
 
 ## Язык
 - Ответы пользователю в чате — на русском.

@@ -26,4 +26,24 @@
     <string name="gpx_error_invalid_xml">Не удалось разобрать GPX-файл</string>
     <string name="gpx_error_no_points">В GPX-файле нет точек трека</string>
     <string name="gpx_error_io">Не удалось прочитать файл GPX</string>
+
+    <!-- Кнопки управления измерением. -->
+    <string name="start_button_description">Старт</string>
+    <string name="stop_button_description">Стоп</string>
+    <string name="pause_button_description">Пауза</string>
+    <string name="resume_button_description">Продолжить</string>
+    <string name="choose_sensor_title">Источник расстояния</string>
+    <string name="sensor_step_counter">Шагомер</string>
+    <string name="sensor_ble_speed">Датчик скорости велосипеда (BLE)</string>
+    <string name="sensor_no_step_counter">Встроенный шагомер не найден</string>
+    <string name="sensor_no_ble_support">Bluetooth не поддерживается</string>
+    <string name="sensor_ble_scan_title">Выбор BLE-датчика</string>
+    <string name="sensor_ble_scan_empty">Устройства не найдены</string>
+    <string name="sensor_ble_connected">Датчик подключён: %1$s</string>
+    <string name="sensor_ble_connecting">Подключение…</string>
+    <string name="sensor_ble_error">Не удалось подключиться к датчику</string>
+    <string name="sensor_ble_stop_scan">Остановить поиск</string>
+    <string name="sensor_ble_unknown">BLE-устройство</string>
+    <string name="permission_activity_recognition_explanation">Для подсчёта шагов нужно разрешение на распознавание активности.</string>
+    <string name="permission_bluetooth_explanation">Для работы с BLE-датчиком нужно разрешение на Bluetooth.</string>
 </resources>

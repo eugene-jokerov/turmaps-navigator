@@ -1,11 +1,21 @@
 package com.turmaps.navigator
 
+import android.Manifest
 import android.app.AlertDialog
-import android.database.Cursor
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import android.view.MotionEvent
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -32,11 +42,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var map: WheelZoomMapView
     private lateinit var layerButton: MaterialButton
     private lateinit var gpxButton: MaterialButton
+    private lateinit var measureControls: android.view.View
+    private lateinit var startButton: MaterialButton
+    private lateinit var stopButton: MaterialButton
+    private lateinit var pauseButton: MaterialButton
+    private lateinit var pointerView: TrackPointerView
     private lateinit var mbtilesStore: MbtilesStore
     private lateinit var gpxStore: GpxStore
     private var currentLayerId: String = MapLayer.DEFAULT.id
     private val gpxOverlays = mutableListOf<Overlay>()
     private var gpxImported = false
+
+    // --- Измерение по треку ---
+    private var currentTrack: List<GpxPoint> = emptyList()
+    private var tracker: TrackPositionTracker? = null
+    private var activeSensor: DistanceSensor? = null
+    private var activeSource: SensorSource = SensorSource.STEP
+    private var bleScanHandler: Handler? = null
+    private var bleScanStopRunnable: Runnable? = null
+    private var bleScanCallback: ScanCallback? = null
 
     private val openMbtilesDocument = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -50,6 +74,26 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) importGpx(uri)
     }
 
+    private val requestActivityRecognition = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startMeasurement(SensorSource.STEP)
+        } else {
+            Toast.makeText(this, R.string.permission_activity_recognition_explanation, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val requestBluetoothPermissions = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        if (result.values.all { it }) {
+            startBleScan()
+        } else {
+            Toast.makeText(this, R.string.permission_bluetooth_explanation, Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -57,6 +101,11 @@ class MainActivity : AppCompatActivity() {
         map = findViewById(R.id.map)
         layerButton = findViewById(R.id.layer_button)
         gpxButton = findViewById(R.id.gpx_button)
+        measureControls = findViewById(R.id.measure_controls)
+        startButton = findViewById(R.id.start_button)
+        stopButton = findViewById(R.id.stop_button)
+        pauseButton = findViewById(R.id.pause_button)
+        pointerView = findViewById(R.id.track_pointer)
         mbtilesStore = MbtilesStore(this)
         gpxStore = GpxStore(this)
 
@@ -68,6 +117,35 @@ class MainActivity : AppCompatActivity() {
 
         layerButton.setOnClickListener { showLayerPicker() }
         gpxButton.setOnClickListener { onGpxButtonClick() }
+        startButton.setOnClickListener { onStartButtonClick() }
+        stopButton.setOnClickListener { onStopButtonClick() }
+        pauseButton.setOnClickListener { onPauseButtonClick() }
+
+        // Указатель: перетаскивание по треку.
+        pointerView.onDragStart = {
+            map.setMultiTouchControls(false)
+        }
+        pointerView.onDrag = { x, y ->
+            val point = pointAtScreen(x, y)
+            if (point != null) {
+                tracker?.moveTo(point)
+                updatePointerFromTracker()
+            }
+        }
+        pointerView.onDragEnd = {
+            map.setMultiTouchControls(true)
+        }
+        map.addMapListener(object : org.osmdroid.events.MapListener {
+            override fun onScroll(event: org.osmdroid.events.ScrollEvent?): Boolean {
+                updatePointerFromTracker()
+                return false
+            }
+
+            override fun onZoom(event: org.osmdroid.events.ZoomEvent?): Boolean {
+                updatePointerFromTracker()
+                return false
+            }
+        })
 
         val savedLayer = savedInstanceState?.getString(STATE_LAYER) ?: MapLayer.DEFAULT.id
         applyLayerById(savedLayer)
@@ -80,14 +158,54 @@ class MainActivity : AppCompatActivity() {
         val savedGpx = gpxStore.load()
         if (savedGpx != null) {
             showGpx(savedGpx, zoomToTrack = savedInstanceState == null)
+            restoreMeasurementState(savedInstanceState)
         } else {
             updateGpxButton()
+            updateMeasureControlsVisibility()
+        }
+    }
+
+    private fun restoreMeasurementState(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) return
+        val t = tracker ?: return
+        val dist = savedInstanceState.getDouble(STATE_DISTANCE, -1.0)
+        val stateName = savedInstanceState.getString(STATE_STATE)
+        if (dist >= 0.0 && stateName != null) {
+            val state = runCatching { TrackPositionTracker.State.valueOf(stateName) }
+                .getOrDefault(TrackPositionTracker.State.IDLE)
+            val source = runCatching {
+                SensorSource.valueOf(savedInstanceState.getString(STATE_SOURCE) ?: SensorSource.STEP.name)
+            }.getOrDefault(SensorSource.STEP)
+            activeSource = source
+            t.restore(dist, state)
+            if (state == TrackPositionTracker.State.RUNNING || state == TrackPositionTracker.State.PAUSED) {
+                // Пересоздать активный сенсор того же типа. BLE после поворота
+                // потребует повторного подключения (выбор датчика), поэтому
+                // восстанавливаем только шагомер; BLE-сессия сбрасывается в паузу.
+                if (source == SensorSource.STEP) {
+                    val step = StepSensorSource(this) { delta -> onSensorDistance(delta) }
+                    if (step.available) {
+                        activeSensor = step
+                        if (state == TrackPositionTracker.State.RUNNING) step.start()
+                    }
+                } else {
+                    t.pause()
+                }
+            }
+            updatePauseButton()
+            updatePointerFromTracker()
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_LAYER, currentLayerId)
+        val t = tracker
+        if (t != null) {
+            outState.putDouble(STATE_DISTANCE, t.distance)
+            outState.putString(STATE_STATE, t.state.name)
+            outState.putString(STATE_SOURCE, activeSource.name)
+        }
     }
 
     private fun showLayerPicker() {
@@ -271,6 +389,15 @@ class MainActivity : AppCompatActivity() {
     private fun showGpx(data: GpxData, zoomToTrack: Boolean) {
         removeGpxOverlays()
 
+        currentTrack = data.track
+        tracker?.let { t ->
+            // При повторном показе того же трека сохраняем позицию, если трек совпал.
+        }
+        val saved = tracker
+        if (saved == null || !sameTrack(saved.geometry, data.track)) {
+            tracker = if (data.track.isNotEmpty()) TrackPositionTracker(data.track) else null
+        }
+
         if (data.track.isNotEmpty()) {
             val points = data.track.map { GeoPoint(it.lat, it.lon) }
             val line = Polyline(map).apply {
@@ -295,9 +422,24 @@ class MainActivity : AppCompatActivity() {
 
         gpxImported = true
         updateGpxButton()
+        updateMeasureControlsVisibility()
+        tracker?.let { t ->
+            if (t.state != TrackPositionTracker.State.IDLE) updatePointerFromTracker()
+        }
         map.invalidate()
 
         if (zoomToTrack) zoomToGpx(data)
+    }
+
+    private fun sameTrack(geometry: TrackGeometry, track: List<GpxPoint>): Boolean {
+        if (geometry.totalLength <= 0.0 && track.isEmpty()) return true
+        if (track.isEmpty()) return false
+        val first = geometry.pointAt(0.0)
+        val last = geometry.pointAt(geometry.totalLength)
+        return kotlin.math.abs(first.lat - track.first().lat) < 1e-9 &&
+            kotlin.math.abs(first.lon - track.first().lon) < 1e-9 &&
+            kotlin.math.abs(last.lat - track.last().lat) < 1e-9 &&
+            kotlin.math.abs(last.lon - track.last().lon) < 1e-9
     }
 
     private fun zoomToGpx(data: GpxData) {
@@ -316,14 +458,21 @@ class MainActivity : AppCompatActivity() {
         val box = BoundingBox(north, east, south, west)
         map.post {
             map.zoomToBoundingBox(box, false, TRACK_BOUNDING_PADDING_PX)
+            updatePointerFromTracker()
         }
     }
 
     private fun clearGpx() {
+        stopMeasurement()
         gpxStore.clear()
         removeGpxOverlays()
         gpxImported = false
+        currentTrack = emptyList()
+        tracker = null
+        pointerView.clearPosition()
+        pointerView.setPointerVisible(false)
         updateGpxButton()
+        updateMeasureControlsVisibility()
     }
 
     private fun removeGpxOverlays() {
@@ -342,6 +491,10 @@ class MainActivity : AppCompatActivity() {
             if (loaded) R.string.gpx_button_clear_description
             else R.string.gpx_button_load_description,
         )
+    }
+
+    private fun updateMeasureControlsVisibility() {
+        measureControls.visibility = if (gpxImported) android.view.View.VISIBLE else android.view.View.GONE
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -400,11 +553,298 @@ class MainActivity : AppCompatActivity() {
         controller.setCenter(center)
         layerButton.contentDescription =
             getString(R.string.layer_button_description, layerTitle(layer))
+        updatePointerFromTracker()
     }
 
     private fun layerTitle(layer: MapLayer): String = when (layer) {
         is MapLayer.Builtin -> getString(layer.nameRes)
         is MapLayer.Custom -> layer.layer.displayName
+    }
+
+    // ---------------------------------------------------------------------
+    // Измерение по треку
+    // ---------------------------------------------------------------------
+
+    private fun onStartButtonClick() {
+        if (currentTrack.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.choose_sensor_title)
+            .setItems(
+                arrayOf(
+                    getString(R.string.sensor_step_counter),
+                    getString(R.string.sensor_ble_speed),
+                ),
+            ) { _, which ->
+                if (which == 0) {
+                    if (StepSensorSource.needsPermission() &&
+                        ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.ACTIVITY_RECOGNITION,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestActivityRecognition.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                    } else {
+                        startMeasurement(SensorSource.STEP)
+                    }
+                } else {
+                    onBleSourceChosen()
+                }
+            }
+            .show()
+    }
+
+    private fun onBleSourceChosen() {
+        val missing = requiredBluetoothPermissions().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            requestBluetoothPermissions.launch(missing.toTypedArray())
+        } else {
+            startBleScan()
+        }
+    }
+
+    private fun requiredBluetoothPermissions(): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+
+    private fun startBleScan() {
+        val missing = requiredBluetoothPermissions().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            requestBluetoothPermissions.launch(missing.toTypedArray())
+            return
+        }
+
+        val adapter = (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val found = LinkedHashMap<String, String>() // address -> name
+        val listView = android.widget.ListView(this)
+        val listAdapter = android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
+        listView.adapter = listAdapter
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.sensor_ble_scan_title)
+            .setView(listView)
+            .setNegativeButton(R.string.sensor_ble_stop_scan, null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val entry = listAdapter.getItem(position) ?: return@setOnItemClickListener
+            val address = found.entries.firstOrNull { it.value == entry }?.key
+                ?: return@setOnItemClickListener
+            dialog.dismiss()
+            connectBleSensor(address, entry)
+        }
+        dialog.show()
+
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val device = result.device ?: return
+                val address = device.address ?: return
+                val name = device.name ?: result.scanRecord?.deviceName ?: getString(R.string.sensor_ble_unknown)
+                if (!found.containsKey(address)) {
+                    found[address] = name
+                    listAdapter.add(name)
+                    listAdapter.notifyDataSetChanged()
+                }
+            }
+        }
+        bleScanCallback = callback
+        try {
+            adapter.bluetoothLeScanner?.startScan(callback)
+        } catch (_: Throwable) {
+            Toast.makeText(this, R.string.sensor_ble_error, Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        val stopRunnable = object : Runnable {
+            override fun run() {
+                stopBleScan(adapter, callback)
+            }
+        }
+        mainHandler.postDelayed(stopRunnable, 15_000L)
+        dialog.setOnDismissListener {
+            mainHandler.removeCallbacks(stopRunnable)
+            stopBleScan(adapter, callback)
+        }
+        bleScanHandler = mainHandler
+        bleScanStopRunnable = stopRunnable
+    }
+
+    private fun stopBleScan(adapter: BluetoothAdapter, callback: ScanCallback) {
+        try {
+            adapter.bluetoothLeScanner?.stopScan(callback)
+        } catch (_: Throwable) {
+        }
+        if (bleScanCallback === callback) bleScanCallback = null
+    }
+
+    private fun stopActiveScan() {
+        bleScanCallback?.let { callback ->
+            val adapter = (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            if (adapter != null) stopBleScan(adapter, callback)
+        }
+        bleScanHandler?.let { handler ->
+            bleScanStopRunnable?.let { handler.removeCallbacks(it) }
+        }
+        bleScanHandler = null
+        bleScanStopRunnable = null
+    }
+
+    private fun connectBleSensor(address: String, name: String) {
+        Toast.makeText(this, R.string.sensor_ble_connecting, Toast.LENGTH_SHORT).show()
+        val sensor = BleCscSensor(
+            context = this,
+            onDistance = { delta -> onSensorDistance(delta) },
+            onConnected = { connectedName ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(
+                        this,
+                        getString(R.string.sensor_ble_connected, connectedName),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            onDisconnected = { },
+            onError = {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, R.string.sensor_ble_error, Toast.LENGTH_LONG).show()
+                }
+            },
+        )
+        if (!sensor.supported) {
+            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
+            return
+        }
+        startMeasurementWithSensor(SensorSource.BLE, sensor)
+        sensor.connect(address, name)
+    }
+
+    /** Обработка приращения расстояния от датчика (может приходить из фонового потока). */
+    private fun onSensorDistance(deltaMeters: Double) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val t = tracker ?: return@runOnUiThread
+            if (t.state != TrackPositionTracker.State.RUNNING) return@runOnUiThread
+            t.addDistance(deltaMeters)
+            updatePointerFromTracker()
+        }
+    }
+
+    private fun startMeasurement(source: SensorSource) {
+        val t = tracker ?: return
+        stopActiveSensor()
+        t.start()
+        activeSource = source
+        if (source == SensorSource.STEP) {
+            val step = StepSensorSource(this) { delta -> onSensorDistance(delta) }
+            if (!step.available) {
+                Toast.makeText(this, R.string.sensor_no_step_counter, Toast.LENGTH_LONG).show()
+                t.stop()
+                updatePointerFromTracker()
+                return
+            }
+            activeSensor = step
+            step.start()
+        }
+        updatePauseButton()
+        updatePointerFromTracker()
+    }
+
+    private fun startMeasurementWithSensor(source: SensorSource, sensor: DistanceSensor) {
+        val t = tracker ?: return
+        stopActiveSensor()
+        t.start()
+        activeSource = source
+        activeSensor = sensor
+        sensor.start()
+        updatePauseButton()
+        updatePointerFromTracker()
+    }
+
+    private fun onStopButtonClick() {
+        stopActiveSensor()
+        val t = tracker ?: return
+        t.stop()
+        activeSource = SensorSource.STEP
+        updatePauseButton()
+        updatePointerFromTracker()
+    }
+
+    private fun onPauseButtonClick() {
+        val t = tracker ?: return
+        when (t.state) {
+            TrackPositionTracker.State.RUNNING -> {
+                t.pause()
+                activeSensor?.stop()
+            }
+            TrackPositionTracker.State.PAUSED -> {
+                t.resume()
+                activeSensor?.start()
+            }
+            else -> return
+        }
+        updatePauseButton()
+        updatePointerFromTracker()
+    }
+
+    private fun stopActiveSensor() {
+        activeSensor?.stop()
+        activeSensor = null
+    }
+
+    private fun stopMeasurement() {
+        stopActiveSensor()
+        tracker?.stop()
+        activeSource = SensorSource.STEP
+        updatePauseButton()
+        updatePointerFromTracker()
+        pointerView.clearPosition()
+    }
+
+    private fun updatePauseButton() {
+        val t = tracker ?: return
+        val paused = t.state == TrackPositionTracker.State.PAUSED
+        pauseButton.setIconResource(if (paused) R.drawable.ic_start else R.drawable.ic_pause)
+        pauseButton.contentDescription = getString(
+            if (paused) R.string.resume_button_description else R.string.pause_button_description,
+        )
+    }
+
+    /** Обновляет экранную позицию указателя по текущему состоянию трекера. */
+    private fun updatePointerFromTracker() {
+        val t = tracker ?: return
+        if (t.state == TrackPositionTracker.State.IDLE) {
+            pointerView.setPointerVisible(false)
+            pointerView.clearPosition()
+            return
+        }
+        // В IDLE позиция скрыта, но как только измеритель активен — показываем указатель.
+        // (Метод вызывается также при перемещении карты, чтобы указатель перемещался по экрану.)
+        val pos = t.currentPosition
+        val projected = map.projection.toPixels(GeoPoint(pos.lat, pos.lon), null)
+        if (projected != null) {
+            pointerView.setPointerVisible(true)
+            pointerView.setScreenPosition(projected.x.toFloat(), projected.y.toFloat())
+        }
+    }
+
+    private fun pointAtScreen(x: Float, y: Float): GpxPoint? {
+        val geo = map.projection.fromPixels(x.toInt(), y.toInt()) ?: return null
+        return GpxPoint(geo.latitude, geo.longitude)
     }
 
     override fun onResume() {
@@ -413,12 +853,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // Только на переднем плане: при уходе в фон измерение ставится на паузу.
+        val t = tracker
+        if (t != null && t.state == TrackPositionTracker.State.RUNNING) {
+            t.pause()
+            stopActiveSensor()
+            updatePauseButton()
+        }
+        stopActiveScan()
         map.onPause()
         super.onPause()
     }
 
+    override fun onDestroy() {
+        stopActiveSensor()
+        stopActiveScan()
+        super.onDestroy()
+    }
+
     private companion object {
         const val STATE_LAYER = "state_layer"
+        const val STATE_DISTANCE = "state_distance"
+        const val STATE_STATE = "state_state"
+        const val STATE_SOURCE = "state_source"
         const val DEFAULT_ZOOM = 8.0
         const val TRACK_STROKE_DP = 4f
         const val TRACK_BOUNDING_PADDING_PX = 64
