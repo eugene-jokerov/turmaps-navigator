@@ -58,7 +58,6 @@ class BleCscSensor(
     private var reconnectAttempts: Int = 0
     private var reconnectScheduled: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pendingDistances = ArrayDeque<Double>()
 
     private val reconnectRunnable = Runnable {
         reconnectScheduled = false
@@ -189,10 +188,10 @@ class BleCscSensor(
     }
 
     override fun start() {
+        // Сбрасываем базу: первое измерение после возобновления только задаст
+        // новое начало отсчёта, и пройденное за паузу не будет учтено.
+        previousRevolutions = null
         active = true
-        mainHandler.post {
-            if (active) flushPending()
-        }
         if (!connected && connectedAddress.isNotEmpty() && !reconnectScheduled) {
             openConnection(connectedAddress)
         }
@@ -200,7 +199,7 @@ class BleCscSensor(
 
     override fun stop() {
         // На паузе подписку на уведомления не снимаем, чтобы соединение не
-        // разрывалось: просто копим приращения, пока измерение не возобновят.
+        // разрывалось; приращения во время паузы игнорируются.
         active = false
     }
 
@@ -237,18 +236,10 @@ class BleCscSensor(
         if (revolutions <= previous) return
         val meters = (revolutions - previous).toDouble() * wheelCircumferenceMeters
         mainHandler.post {
-            if (active) {
-                flushPending()
-                onDistance(meters)
-            } else {
-                pendingDistances.addLast(meters)
-            }
-        }
-    }
-
-    private fun flushPending() {
-        while (pendingDistances.isNotEmpty()) {
-            onDistance(pendingDistances.removeFirst())
+            // На паузе приращения игнорируем: после возобновления база
+            // сбрасывается (previousRevolutions = null), поэтому пройденное
+            // за паузу в трек не попадёт.
+            if (active) onDistance(meters)
         }
     }
 
