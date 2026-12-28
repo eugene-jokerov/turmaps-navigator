@@ -653,6 +653,7 @@ class MainActivity : AppCompatActivity() {
         adapter: BluetoothAdapter,
     ) {
         var fallbackShown = false
+        var connectedOnce = false
         val handler = Handler(Looper.getMainLooper())
         val fallback = Runnable {
             if (!fallbackShown) {
@@ -670,20 +671,22 @@ class MainActivity : AppCompatActivity() {
             onConnected = { connectedName ->
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (!fallbackShown) {
-                        handler.removeCallbacks(fallback)
-                        Toast.makeText(
-                            this,
-                            getString(R.string.sensor_ble_connected, connectedName),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
+                    connectedOnce = true
+                    handler.removeCallbacks(fallback)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.sensor_ble_connected, connectedName),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
             },
             onDisconnected = { },
             onError = { },
             onReconnectFailed = {
-                runOnUiThread { fallback.run() }
+                runOnUiThread {
+                    // Только если так и не подключились — откатываемся к сканированию.
+                    if (!connectedOnce) fallback.run()
+                }
             },
         )
         if (!sensor.supported) {
@@ -710,35 +713,50 @@ class MainActivity : AppCompatActivity() {
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.sensor_ble_scan_title)
+            .setMessage(R.string.sensor_ble_scan_hint)
             .setView(listView)
             .setNegativeButton(R.string.sensor_ble_stop_scan, null)
             .create()
 
         listView.setOnItemClickListener { _, _, position, _ ->
             val entry = listAdapter.getItem(position) ?: return@setOnItemClickListener
-            val address = found.entries.firstOrNull { it.value == entry }?.key
+            // В подписи хранится адрес последним токеном — по нему и ищем устройство.
+            val address = found.keys.firstOrNull { entry.contains(it) }
                 ?: return@setOnItemClickListener
             dialog.dismiss()
-            connectBleSensor(address, entry)
+            connectBleSensor(address, found[address] ?: address)
         }
         dialog.show()
 
+        // Все найденные устройства показываем в списке; CSC-совместимые —
+        // отдельной строкой метки, чтобы сразу было видно, что выбрать.
+        val cscAddresses = mutableSetOf<String>()
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
                 val address = device.address ?: return
-                val name = device.name ?: result.scanRecord?.deviceName ?: getString(R.string.sensor_ble_unknown)
-                if (!supportsCsc(result.scanRecord)) return
-                if (!found.containsKey(address)) {
-                    found[address] = name
-                    listAdapter.add(name)
-                    listAdapter.notifyDataSetChanged()
+                val name = device.name ?: result.scanRecord?.deviceName
+                    ?: getString(R.string.sensor_ble_unknown)
+                val isCsc = supportsCsc(result.scanRecord)
+                if (isCsc) cscAddresses.add(address)
+                if (found.containsKey(address)) {
+                    // Если ранее пришло без имени, а теперь с именем — обновим подпись.
+                    if (found[address] == getString(R.string.sensor_ble_unknown) && name != getString(R.string.sensor_ble_unknown)) {
+                        found[address] = name
+                        refreshScanList(listAdapter, found, cscAddresses)
+                    }
+                    return
                 }
+                found[address] = name
+                refreshScanList(listAdapter, found, cscAddresses)
             }
         }
         bleScanCallback = callback
         try {
-            adapter.bluetoothLeScanner?.startScan(callback)
+            val settings = android.bluetooth.le.ScanSettings.Builder()
+                .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+            adapter.bluetoothLeScanner?.startScan(null, settings, callback)
         } catch (_: Throwable) {
             Toast.makeText(this, R.string.sensor_ble_error, Toast.LENGTH_LONG).show()
             return
@@ -749,7 +767,7 @@ class MainActivity : AppCompatActivity() {
             override fun run() {
                 stopBleScan(adapter, callback)
                 if (found.isEmpty()) {
-                    listAdapter.add(getString(R.string.sensor_ble_no_csc))
+                    listAdapter.add(getString(R.string.sensor_ble_none_found))
                     listAdapter.notifyDataSetChanged()
                 }
             }
@@ -763,11 +781,37 @@ class MainActivity : AppCompatActivity() {
         bleScanStopRunnable = stopRunnable
     }
 
+    /**
+     * Обновляет список в диалоге: сначала CSC-совместимые устройства, затем
+     * остальные. В подписи — имя, метка CSC и адрес (чтобы отличать безымянные).
+     */
+    private fun refreshScanList(
+        adapterView: android.widget.ArrayAdapter<String>,
+        found: Map<String, String>,
+        cscAddresses: Set<String>,
+    ) {
+        val cscList = found.entries.filter { it.key in cscAddresses }
+        val otherList = found.entries.filter { it.key !in cscAddresses }
+        val cscTag = getString(R.string.sensor_ble_csc_tag)
+        adapterView.clear()
+        cscList.forEach { (address, name) ->
+            adapterView.add("$name  [$cscTag]  $address")
+        }
+        otherList.forEach { (address, name) ->
+            adapterView.add("$name  $address")
+        }
+        adapterView.notifyDataSetChanged()
+    }
+
     /** Поддерживает ли найденное устройство профиль CSC (0x1816) в advertising-данных. */
     private fun supportsCsc(record: android.bluetooth.le.ScanRecord?): Boolean {
         if (record == null) return false
-        val uuids = record.serviceUuids ?: return false
-        return uuids.any { it.uuid == BleCscSensor.CSC_SERVICE_UUID }
+        val uuids = record.serviceUuids
+        if (uuids != null && uuids.any { it.uuid == BleCscSensor.CSC_SERVICE_UUID }) return true
+        // Некоторые датчики рекламируют сервис в Service Data, а не в UUID-списке.
+        val serviceData = record.serviceData
+        if (serviceData != null && serviceData.keys.any { it.uuid == BleCscSensor.CSC_SERVICE_UUID }) return true
+        return false
     }
 
     private fun stopBleScan(adapter: BluetoothAdapter, callback: ScanCallback) {
