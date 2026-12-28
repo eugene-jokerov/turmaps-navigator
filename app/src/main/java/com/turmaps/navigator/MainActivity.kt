@@ -46,7 +46,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var measureControls: android.view.View
     private lateinit var startButton: MaterialButton
     private lateinit var stopButton: MaterialButton
-    private lateinit var pauseButton: MaterialButton
     private lateinit var pointerView: TrackPointerView
     private lateinit var mbtilesStore: MbtilesStore
     private lateinit var gpxStore: GpxStore
@@ -107,7 +106,6 @@ class MainActivity : AppCompatActivity() {
         measureControls = findViewById(R.id.measure_controls)
         startButton = findViewById(R.id.start_button)
         stopButton = findViewById(R.id.stop_button)
-        pauseButton = findViewById(R.id.pause_button)
         pointerView = findViewById(R.id.track_pointer)
         mbtilesStore = MbtilesStore(this)
         gpxStore = GpxStore(this)
@@ -122,7 +120,6 @@ class MainActivity : AppCompatActivity() {
         gpxButton.setOnClickListener { onGpxButtonClick() }
         startButton.setOnClickListener { onStartButtonClick() }
         stopButton.setOnClickListener { onStopButtonClick() }
-        pauseButton.setOnClickListener { onPauseButtonClick() }
 
         // Настройка окружности колеса: долгое нажатие на кнопку Старт.
         startButton.setOnLongClickListener {
@@ -201,7 +198,7 @@ class MainActivity : AppCompatActivity() {
                     t.pause()
                 }
             }
-            updatePauseButton()
+            updateStartButton()
             updatePointerFromTracker()
         }
     }
@@ -504,6 +501,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateMeasureControlsVisibility() {
         measureControls.visibility = if (gpxImported) android.view.View.VISIBLE else android.view.View.GONE
+        updateStartButton()
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -574,8 +572,28 @@ class MainActivity : AppCompatActivity() {
     // Измерение по треку
     // ---------------------------------------------------------------------
 
+    /** Единая кнопка Старт/Пауза/Продолжить. */
     private fun onStartButtonClick() {
-        if (currentTrack.isEmpty()) return
+        val t = tracker
+        if (t == null || currentTrack.isEmpty()) return
+        when (t.state) {
+            TrackPositionTracker.State.IDLE -> chooseSensor()
+            TrackPositionTracker.State.RUNNING -> {
+                t.pause()
+                activeSensor?.stop()
+                updateStartButton()
+                updatePointerFromTracker()
+            }
+            TrackPositionTracker.State.PAUSED -> {
+                t.resume()
+                activeSensor?.start()
+                updateStartButton()
+                updatePointerFromTracker()
+            }
+        }
+    }
+
+    private fun chooseSensor() {
         AlertDialog.Builder(this)
             .setTitle(R.string.choose_sensor_title)
             .setItems(
@@ -984,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
             activeSensor = step
             step.start()
         }
-        updatePauseButton()
+        updateStartButton()
         updatePointerFromTracker()
     }
 
@@ -995,7 +1013,7 @@ class MainActivity : AppCompatActivity() {
         activeSource = source
         activeSensor = sensor
         sensor.start()
-        updatePauseButton()
+        updateStartButton()
         updatePointerFromTracker()
     }
 
@@ -1004,24 +1022,7 @@ class MainActivity : AppCompatActivity() {
         val t = tracker ?: return
         t.stop()
         activeSource = SensorSource.STEP
-        updatePauseButton()
-        updatePointerFromTracker()
-    }
-
-    private fun onPauseButtonClick() {
-        val t = tracker ?: return
-        when (t.state) {
-            TrackPositionTracker.State.RUNNING -> {
-                t.pause()
-                activeSensor?.stop()
-            }
-            TrackPositionTracker.State.PAUSED -> {
-                t.resume()
-                activeSensor?.start()
-            }
-            else -> return
-        }
-        updatePauseButton()
+        updateStartButton()
         updatePointerFromTracker()
     }
 
@@ -1039,18 +1040,29 @@ class MainActivity : AppCompatActivity() {
         stopActiveSensor()
         tracker?.stop()
         activeSource = SensorSource.STEP
-        updatePauseButton()
+        updateStartButton()
         updatePointerFromTracker()
         pointerView.clearPosition()
     }
 
-    private fun updatePauseButton() {
-        val t = tracker ?: return
-        val paused = t.state == TrackPositionTracker.State.PAUSED
-        pauseButton.setIconResource(if (paused) R.drawable.ic_start else R.drawable.ic_pause)
-        pauseButton.contentDescription = getString(
-            if (paused) R.string.resume_button_description else R.string.pause_button_description,
-        )
+    /** Обновляет единую кнопку Старт/Пауза/Продолжить по состоянию трекера. */
+    private fun updateStartButton() {
+        val t = tracker
+        val state = t?.state ?: TrackPositionTracker.State.IDLE
+        when (state) {
+            TrackPositionTracker.State.IDLE -> {
+                startButton.setIconResource(R.drawable.ic_start)
+                startButton.contentDescription = getString(R.string.start_button_description)
+            }
+            TrackPositionTracker.State.RUNNING -> {
+                startButton.setIconResource(R.drawable.ic_pause)
+                startButton.contentDescription = getString(R.string.pause_button_description)
+            }
+            TrackPositionTracker.State.PAUSED -> {
+                startButton.setIconResource(R.drawable.ic_start)
+                startButton.contentDescription = getString(R.string.resume_button_description)
+            }
+        }
     }
 
     /** Обновляет экранную позицию указателя по текущему состоянию трекера. */
@@ -1093,7 +1105,7 @@ class MainActivity : AppCompatActivity() {
         if (t != null && t.state == TrackPositionTracker.State.RUNNING) {
             t.pause()
             stopActiveSensor()
-            updatePauseButton()
+            updateStartButton()
         }
         stopActiveScan()
         map.onPause()
