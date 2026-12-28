@@ -15,6 +15,7 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import org.osmdroid.tileprovider.MapTileProviderBase
+import org.osmdroid.tileprovider.MapTileProviderBasic
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
@@ -376,10 +377,11 @@ class MainActivity : AppCompatActivity() {
         val center = map.mapCenter
         val zoom = map.zoomLevelDouble
 
-        val newProvider: MapTileProviderBase? = when (layer) {
+        val newProvider: MapTileProviderBase = when (layer) {
             is MapLayer.Builtin -> {
-                map.setTileSource(layer.sourceFactory())
-                null
+                // Новый провайдер: у прежнего (например, MbtilesTileProvider) нет
+                // сетевого загрузчика, и setTileSource сам его не заменяет.
+                MapTileProviderBasic(this, layer.sourceFactory())
             }
             is MapLayer.Custom -> {
                 val file = mbtilesStore.fileOf(layer.layer)
@@ -392,9 +394,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        if (newProvider != null) {
-            map.setTileProvider(newProvider)
-        }
+        map.setTileProvider(newProvider)
         // Допустимый диапазон зумов зависит от слоя — возвращаем вид на место.
         controller.setZoom(zoom.coerceIn(map.minZoomLevel, map.maxZoomLevel))
         controller.setCenter(center)

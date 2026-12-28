@@ -17,5 +17,10 @@ class TurmapsApp : Application() {
         config.userAgentValue = packageName
         config.osmdroidBasePath = getExternalFilesDir(null) ?: filesDir
         config.osmdroidTileCache = (config.osmdroidBasePath ?: filesDir).resolve("osmdroid")
+
+        // TODO: временно — подробные debug-логи osmdroid для диагностики загрузки тайлов.
+        config.setDebugMode(true)
+        config.setDebugTileProviders(true)
+        config.setDebugMapTileDownloader(true)
     }
 }
