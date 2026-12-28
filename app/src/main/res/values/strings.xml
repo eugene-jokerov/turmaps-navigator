@@ -65,6 +65,17 @@
     <string name="settings_wheel_hint">Например, 2310</string>
     <string name="settings_wheel_ok">Сохранить</string>
     <string name="settings_wheel_invalid">Введите число от 500 до 4000 мм</string>
+    <string name="notification_channel_name">Измерение по треку</string>
+    <string name="notification_channel_description">Пройденное расстояние во время движения по треку</string>
+    <string name="notification_running">Идёт измерение</string>
+    <string name="notification_paused">Пауза</string>
+    <string name="notification_idle">Остановлено</string>
+    <string name="notification_distance">Пройдено: %1$s м · %2$s</string>
+    <string name="notification_action_pause">Пауза</string>
+    <string name="notification_action_resume">Продолжить</string>
+    <string name="notification_action_stop">Сбросить</string>
+    <string name="sensor_ble_reconnect_hint">BLE-датчик не подключён — выберите датчик заново</string>
+    <string name="permission_notifications_explanation">Для показа хода измерения в уведомлении нужно разрешение на уведомления.</string>
     <string name="permission_activity_recognition_explanation">Для подсчёта шагов нужно разрешение на распознавание активности.</string>
     <string name="permission_bluetooth_explanation">Для работы с BLE-датчиком нужно разрешение на Bluetooth.</string>
 </resources>

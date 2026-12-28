@@ -1,12 +1,15 @@
 package com.turmaps.navigator
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.database.Cursor
@@ -14,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.MotionEvent
@@ -56,8 +60,30 @@ class MainActivity : AppCompatActivity() {
     // --- Измерение по треку ---
     private var currentTrack: List<GpxPoint> = emptyList()
     private var tracker: TrackPositionTracker? = null
-    private var activeSensor: DistanceSensor? = null
     private var activeSource: SensorSource = SensorSource.STEP
+    private var service: MeasurementService? = null
+    private var serviceBound = false
+    private var serviceConnection: ServiceConnection? = null
+    private var restorePending = false
+    private val serviceListener = object : MeasurementService.Listener {
+        override fun onProgressChanged(
+            distance: Double,
+            state: TrackPositionTracker.State,
+            source: SensorSource,
+        ) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                applyProgress(distance, state, source)
+            }
+        }
+
+        override fun onMessage(text: String) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     private var bleScanHandler: Handler? = null
     private var bleScanStopRunnable: Runnable? = null
     private var bleScanCallback: ScanCallback? = null
@@ -74,6 +100,14 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) importGpx(uri)
+    }
+
+    private val requestNotifications = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(this, R.string.permission_notifications_explanation, Toast.LENGTH_LONG).show()
+        }
     }
 
     private val requestActivityRecognition = registerForActivityResult(
@@ -166,46 +200,90 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreMeasurementState(savedInstanceState: Bundle?) {
-        if (savedInstanceState == null) return
-        val t = tracker ?: return
-        val dist = savedInstanceState.getDouble(STATE_DISTANCE, -1.0)
-        val stateName = savedInstanceState.getString(STATE_STATE)
-        if (dist >= 0.0 && stateName != null) {
-            val state = runCatching { TrackPositionTracker.State.valueOf(stateName) }
-                .getOrDefault(TrackPositionTracker.State.IDLE)
-            val source = runCatching {
-                SensorSource.valueOf(savedInstanceState.getString(STATE_SOURCE) ?: SensorSource.STEP.name)
-            }.getOrDefault(SensorSource.STEP)
-            activeSource = source
-            t.restore(dist, state)
-            if (state == TrackPositionTracker.State.RUNNING || state == TrackPositionTracker.State.PAUSED) {
-                // Пересоздать активный сенсор того же типа. BLE после поворота
-                // потребует повторного подключения (выбор датчика), поэтому
-                // восстанавливаем только шагомер; BLE-сессия сбрасывается в паузу.
-                if (source == SensorSource.STEP) {
-                    val step = StepSensorSource(this, stepLengthMeters()) { delta -> onSensorDistance(delta) }
-                    if (step.available) {
-                        activeSensor = step
-                        if (state == TrackPositionTracker.State.RUNNING) step.start()
-                    }
-                } else {
-                    t.pause()
-                }
+        // Прогресс измерения хранится в SharedPreferences (пишет сервис),
+        // поэтому он переживает и поворот экрана, и перезапуск процесса.
+        // Если процесс перезапущен, «RUNNING» в prefs — устаревшее состояние
+        // (датчик пропал вместе с процессом): показываем паузу, чтобы
+        // пользователь сам продолжил с сохранённого места.
+        tracker?.let { t ->
+            val saved = MeasurementService.savedProgress(this)
+            activeSource = saved.source
+            val state = if (saved.state == TrackPositionTracker.State.RUNNING) {
+                TrackPositionTracker.State.PAUSED
+            } else {
+                saved.state
             }
+            t.restore(saved.distance, state)
             updateStartButton()
             updatePointerFromTracker()
+        }
+        restorePending = true
+        bindMeasurementService()
+    }
+
+    private fun applyProgress(distance: Double, state: TrackPositionTracker.State, source: SensorSource) {
+        val t = tracker ?: return
+        activeSource = source
+        t.restore(distance, state)
+        if (state == TrackPositionTracker.State.IDLE) {
+            pointerView.clearPosition()
+        }
+        updateStartButton()
+        updatePointerFromTracker()
+    }
+
+    private fun bindMeasurementService() {
+        if (serviceBound) return
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                val local = binder as? MeasurementService.LocalBinder
+                service = local?.getService()
+                serviceBound = service != null
+                finishBind()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                service?.setListener(null)
+                service = null
+                serviceBound = false
+            }
+        }
+        serviceConnection = connection
+        bindService(
+            Intent(this, MeasurementService::class.java),
+            connection,
+            BIND_AUTO_CREATE,
+        )
+    }
+
+    private fun unbindMeasurementService() {
+        service?.setListener(null)
+        serviceConnection?.let { connection ->
+            try {
+                unbindService(connection)
+            } catch (_: Throwable) {
+            }
+        }
+        serviceConnection = null
+        service = null
+        serviceBound = false
+    }
+
+    /** Завершает привязку: подписывается на прогресс и синхронизирует UI. */
+    private fun finishBind() {
+        val s = service
+        if (s != null) {
+            // fetchProgress подтягивает сохранённый прогресс, если сервис
+            // только что создан (после поворота/запуска).
+            val progress = s.fetchProgress()
+            s.setListener(serviceListener)
+            applyProgress(progress.distance, progress.state, progress.source)
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_LAYER, currentLayerId)
-        val t = tracker
-        if (t != null) {
-            outState.putDouble(STATE_DISTANCE, t.distance)
-            outState.putString(STATE_STATE, t.state.name)
-            outState.putString(STATE_SOURCE, activeSource.name)
-        }
     }
 
     private fun showLayerPicker() {
@@ -574,15 +652,19 @@ class MainActivity : AppCompatActivity() {
             TrackPositionTracker.State.IDLE -> chooseSensor()
             TrackPositionTracker.State.RUNNING -> {
                 t.pause()
-                activeSensor?.stop()
                 updateStartButton()
                 updatePointerFromTracker()
+                MeasurementService.pause(this)
             }
             TrackPositionTracker.State.PAUSED -> {
+                // Возобновляем через сервис: он запускает/восстанавливает
+                // датчик и продолжает отсчёт с сохранённой позиции. UI
+                // обновится по onProgressChanged; кнопку переключаем сразу,
+                // чтобы не было двойного нажатия.
                 t.resume()
-                activeSensor?.start()
                 updateStartButton()
-                updatePointerFromTracker()
+                requestNotificationPermissionIfNeeded()
+                MeasurementService.resume(this)
             }
         }
     }
@@ -661,11 +743,12 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val savedAddress = prefs.getString(PREF_BLE_ADDRESS, null)
-        val savedName = prefs.getString(PREF_BLE_NAME, null)
         if (!savedAddress.isNullOrEmpty()) {
-            // Пробуем автопереподключиться к последнему датчику; если он не
-            // ответит — показываем обычный список устройств.
-            attemptReconnectOrScan(savedAddress, savedName ?: savedAddress, adapter)
+            // Подключаемся к последнему датчику в фоновом сервисе. Если он не
+            // ответит за 8 с, сервис поставит паузу и подскажет выбрать датчик
+            // заново в списке.
+            requestNotificationPermissionIfNeeded()
+            MeasurementService.startBleAuto(this)
             return
         }
 
@@ -699,65 +782,6 @@ class MainActivity : AppCompatActivity() {
                 pendingBleScanAfterLocation = false
             }
             .show()
-    }
-
-    /** Автопереподключение к последнему датчику с откатом к сканированию. */
-    private fun attemptReconnectOrScan(
-        address: String,
-        name: String,
-        adapter: BluetoothAdapter,
-    ) {
-        var fallbackShown = false
-        var connectedOnce = false
-        val handler = Handler(Looper.getMainLooper())
-        val fallback = Runnable {
-            if (!fallbackShown) {
-                fallbackShown = true
-                disconnectBleIfAny()
-                scanForCscDevices(adapter)
-            }
-        }
-        handler.postDelayed(fallback, RECONNECT_FALLBACK_MS)
-
-        val sensor = BleCscSensor(
-            context = this,
-            wheelCircumferenceMeters = wheelCircumferenceMeters(),
-            onDistance = { delta -> onSensorDistance(delta) },
-            onConnected = { connectedName ->
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    connectedOnce = true
-                    handler.removeCallbacks(fallback)
-                    Toast.makeText(
-                        this,
-                        getString(R.string.sensor_ble_connected, connectedName),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            },
-            onDisconnected = { },
-            onError = { },
-            onReconnectFailed = {
-                runOnUiThread {
-                    // Только если так и не подключились — откатываемся к сканированию.
-                    if (!connectedOnce) fallback.run()
-                }
-            },
-        )
-        if (!sensor.supported) {
-            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
-            return
-        }
-        startMeasurementWithSensor(SensorSource.BLE, sensor)
-        sensor.connect(address, name)
-    }
-
-    private fun disconnectBleIfAny() {
-        val sensor = activeSensor
-        if (sensor is BleCscSensor) {
-            sensor.disconnect()
-        }
-        activeSensor = null
     }
 
     private fun scanForCscDevices(adapter: BluetoothAdapter) {
@@ -895,13 +919,6 @@ class MainActivity : AppCompatActivity() {
         return if (mm > 0) mm / 1000.0 else TrackGeometry.WHEEL_CIRCUMFERENCE_METERS
     }
 
-    private fun rememberBleDevice(address: String, name: String) {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(PREF_BLE_ADDRESS, address)
-            .putString(PREF_BLE_NAME, name)
-            .apply()
-    }
-
     private fun stepLengthMeters(): Double {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val meters = prefs.getFloat(PREF_STEP_METERS, 0f).toDouble()
@@ -986,105 +1003,42 @@ class MainActivity : AppCompatActivity() {
 
     private fun connectBleSensor(address: String, name: String) {
         Toast.makeText(this, R.string.sensor_ble_connecting, Toast.LENGTH_SHORT).show()
-        val sensor = BleCscSensor(
-            context = this,
-            wheelCircumferenceMeters = wheelCircumferenceMeters(),
-            onDistance = { delta -> onSensorDistance(delta) },
-            onConnected = { connectedName ->
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    // Запоминаем датчик только после успешного подключения.
-                    rememberBleDevice(address, connectedName)
-                    Toast.makeText(
-                        this,
-                        getString(R.string.sensor_ble_connected, connectedName),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            },
-            onDisconnected = {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    val t = tracker ?: return@runOnUiThread
-                    if (activeSensor != null && t.state == TrackPositionTracker.State.RUNNING) {
-                        Toast.makeText(this, R.string.sensor_ble_reconnecting, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onError = {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, R.string.sensor_ble_error, Toast.LENGTH_LONG).show()
-                }
-            },
-        )
-        if (!sensor.supported) {
-            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
-            return
-        }
-        startMeasurementWithSensor(SensorSource.BLE, sensor)
-        sensor.connect(address, name)
-    }
-
-    /** Обработка приращения расстояния от датчика (может приходить из фонового потока). */
-    private fun onSensorDistance(deltaMeters: Double) {
-        runOnUiThread {
-            if (isFinishing || isDestroyed) return@runOnUiThread
-            val t = tracker ?: return@runOnUiThread
-            if (t.state != TrackPositionTracker.State.RUNNING) return@runOnUiThread
-            t.addDistance(deltaMeters)
-            updatePointerFromTracker()
-        }
+        requestNotificationPermissionIfNeeded()
+        MeasurementService.startBleDevice(this, address, name)
     }
 
     private fun startMeasurement(source: SensorSource) {
-        val t = tracker ?: return
-        stopActiveSensor()
-        t.start()
-        activeSource = source
-        if (source == SensorSource.STEP) {
-            val step = StepSensorSource(this, stepLengthMeters()) { delta -> onSensorDistance(delta) }
-            if (!step.available) {
-                Toast.makeText(this, R.string.sensor_no_step_counter, Toast.LENGTH_LONG).show()
-                t.stop()
-                updatePointerFromTracker()
-                return
+        if (currentTrack.isEmpty()) return
+        requestNotificationPermissionIfNeeded()
+        when (source) {
+            SensorSource.STEP -> {
+                // Проверяем наличие источника до запуска сервиса, чтобы сразу
+                // показать сообщение, если шагомера и акселерометра нет.
+                val probe = StepSensorSource(this, stepLengthMeters()) { }
+                if (!probe.available) {
+                    Toast.makeText(this, R.string.sensor_no_step_counter, Toast.LENGTH_LONG).show()
+                    return
+                }
+                MeasurementService.startStep(this)
             }
-            activeSensor = step
-            step.start()
-            if (step.isUsingAccelerometer()) {
-                Toast.makeText(this, R.string.sensor_accelerometer_fallback, Toast.LENGTH_LONG).show()
-            }
+            SensorSource.BLE -> MeasurementService.startBleAuto(this)
         }
-        updateStartButton()
-        updatePointerFromTracker()
     }
 
-    private fun startMeasurementWithSensor(source: SensorSource, sensor: DistanceSensor) {
-        val t = tracker ?: return
-        stopActiveSensor()
-        t.start()
-        activeSource = source
-        activeSensor = sensor
-        sensor.start()
-        updateStartButton()
-        updatePointerFromTracker()
-    }
-
-    private fun stopActiveSensor() {
-        val sensor = activeSensor
-        activeSensor = null
-        if (sensor is BleCscSensor) {
-            sensor.disconnect()
-        } else {
-            sensor?.stop()
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     private fun stopMeasurement() {
-        stopActiveSensor()
+        MeasurementService.stop(this)
         tracker?.stop()
         activeSource = SensorSource.STEP
+        MeasurementService.saveProgress(this, MeasurementProgress())
         updateStartButton()
         updatePointerFromTracker()
         pointerView.clearPosition()
@@ -1142,32 +1096,30 @@ class MainActivity : AppCompatActivity() {
                 startBleScan()
             }
         }
+        // Подтягиваем прогресс из сервиса (он мог идти в фоне) при каждом
+        // возврате на передний план.
+        if (restorePending && !serviceBound) {
+            bindMeasurementService()
+        }
     }
 
     override fun onPause() {
-        // Только на переднем плане: при уходе в фон измерение ставится на паузу.
-        val t = tracker
-        if (t != null && t.state == TrackPositionTracker.State.RUNNING) {
-            t.pause()
-            stopActiveSensor()
-            updateStartButton()
-        }
+        // Измерение продолжает идти в фоне (MeasurementService); здесь только
+        // останавливаем сканирование BLE и снимаем подписку на обновления.
         stopActiveScan()
+        unbindMeasurementService()
         map.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
-        stopActiveSensor()
         stopActiveScan()
+        unbindMeasurementService()
         super.onDestroy()
     }
 
     private companion object {
         const val STATE_LAYER = "state_layer"
-        const val STATE_DISTANCE = "state_distance"
-        const val STATE_STATE = "state_state"
-        const val STATE_SOURCE = "state_source"
         const val PREFS_NAME = "turmaps_prefs"
         const val PREF_WHEEL_MM = "wheel_mm"
         const val PREF_STEP_METERS = "step_meters"

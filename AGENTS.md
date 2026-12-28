@@ -22,6 +22,7 @@
     - [TrackPointerView.kt](app/src/main/java/com/turmaps/navigator/TrackPointerView.kt) — указатель поверх карты, перетаскивание (долгое нажатие + drag).
     - Кнопки Старт и Настройки — колонка под кнопкой GPX (видна только при загруженном треке); Старт объединённая: в IDLE — «Старт» (выбор датчика), в RUNNING — «Пауза», в PAUSED — «Продолжить». Сброса пройденного нет — при снятии трека измерение останавливается. Измерение работает только на переднем плане (при `onPause` — пауза), состояние сохраняется в `savedInstanceState` (поворот экрана).
     - BLE после поворота экрана переподключается заново (выбор датчика); шагомер восстанавливается автоматически.
+    - [MeasurementService.kt](app/src/main/java/com/turmaps/navigator/MeasurementService.kt) — Foreground Service (уведомление + `foregroundServiceType="connectedDevice"`, канал API 26+, `POST_NOTIFICATIONS` на API 33+): измерение продолжается в фоне (свёрнутое приложение), держит датчик и `TrackPositionTracker`; Activity привязывается к сервису (`LocalBinder`) в `onResume` и отвязывается в `onPause`; `onPause` больше не ставит паузу. Уведомление показывает пройденное расстояние и кнопки Пауза/Продолжить/Сбросить (при паузе сервис останавливается, состояние сохраняется в SharedPreferences `turmaps_prefs` ключ `measurement` через [MeasurementProgress.kt](app/src/main/java/com/turmaps/navigator/MeasurementProgress.kt); после перезапуска процесса «RUNNING» восстанавливается как пауза).
 
 ## Язык
 - Ответы пользователю в чате — на русском.
