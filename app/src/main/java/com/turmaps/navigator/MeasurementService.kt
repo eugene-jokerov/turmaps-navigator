@@ -190,7 +190,12 @@ class MeasurementService : Service() {
             },
             onError = { },
             onReconnectFailed = {
-                if (progress.state == TrackPositionTracker.State.RUNNING) {
+                // Сообщение/пауза — только если BLE-датчик всё ещё активен
+                // (а не заменён шагомером или новым запуском).
+                if (progress.state == TrackPositionTracker.State.RUNNING &&
+                    progress.source == SensorSource.BLE &&
+                    activeSensor is BleCscSensor
+                ) {
                     notifyMessage(getString(R.string.sensor_ble_error))
                     pauseInternal()
                 }
@@ -321,7 +326,10 @@ class MeasurementService : Service() {
             onDisconnected = { },
             onError = { },
             onReconnectFailed = {
-                if (progress.state == TrackPositionTracker.State.RUNNING) {
+                if (progress.state == TrackPositionTracker.State.RUNNING &&
+                    progress.source == SensorSource.BLE &&
+                    activeSensor is BleCscSensor
+                ) {
                     notifyMessage(getString(R.string.sensor_ble_error))
                     pauseInternal()
                 }
