@@ -115,5 +115,24 @@
             app:iconTint="@color/black"
             app:backgroundTint="@color/layer_button_bg"
             app:rippleColor="@color/layer_button_ripple" />
+
+        <!-- Пройденное расстояние во время измерения. -->
+        <TextView
+            android:id="@+id/distance_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_distance_text"
+            android:elevation="4dp"
+            android:paddingStart="8dp"
+            android:paddingLeft="8dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="8dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="4dp"
+            android:textColor="@color/black"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>

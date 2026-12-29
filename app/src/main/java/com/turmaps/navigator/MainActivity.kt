@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var startButton: MaterialButton
     private lateinit var settingsButton: MaterialButton
     private lateinit var pointerView: TrackPointerView
+    private lateinit var distanceText: android.widget.TextView
     private lateinit var mbtilesStore: MbtilesStore
     private lateinit var gpxStore: GpxStore
     private var currentLayerId: String = MapLayer.DEFAULT.id
@@ -150,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         startButton = findViewById(R.id.start_button)
         settingsButton = findViewById(R.id.settings_button)
         pointerView = findViewById(R.id.track_pointer)
+        distanceText = findViewById(R.id.distance_text)
         mbtilesStore = MbtilesStore(this)
         gpxStore = GpxStore(this)
         defaultSource = loadDefaultSource()
@@ -173,6 +175,7 @@ class MainActivity : AppCompatActivity() {
             val point = pointAtScreen(x, y)
             if (point != null) {
                 tracker?.moveTo(point)
+                updateDistanceText()
                 updatePointerFromTracker()
             }
         }
@@ -225,6 +228,7 @@ class MainActivity : AppCompatActivity() {
             }
             t.restore(saved.distance, state)
             updateStartButton()
+            updateDistanceText()
             updatePointerFromTracker()
         }
         restorePending = true
@@ -239,6 +243,7 @@ class MainActivity : AppCompatActivity() {
             pointerView.clearPosition()
         }
         updateStartButton()
+        updateDistanceText()
         updatePointerFromTracker()
     }
 
@@ -1251,6 +1256,20 @@ class MainActivity : AppCompatActivity() {
                 startButton.setIconResource(R.drawable.ic_start)
                 startButton.contentDescription = getString(R.string.resume_button_description)
             }
+        }
+        updateDistanceText()
+    }
+
+    /** Показывает пройденное расстояние под кнопкой настроек (только когда оно есть). */
+    private fun updateDistanceText() {
+        val t = tracker
+        val show = gpxImported && t != null && t.state != TrackPositionTracker.State.IDLE
+        distanceText.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+        if (show && t != null) {
+            distanceText.text = getString(
+                R.string.measure_distance,
+                DistanceFormat.format(t.distance),
+            )
         }
     }
 
