@@ -39,6 +39,14 @@
     <string name="settings_step_ok">Сохранить</string>
     <string name="settings_step_invalid">Введите число от 0.3 до 1.5 м</string>
     <string name="settings_step_menu">Длина шага</string>
+    <string name="settings_source_summary">Датчик движения: %1$s</string>
+    <string name="settings_sensor_title">С какого датчика запускать движение</string>
+    <string name="settings_ble_bound_title">BLE-датчик</string>
+    <string name="settings_ble_bound_message">Привязан датчик: %1$s\nАдрес: %2$s</string>
+    <string name="settings_ble_unbind">Отвязать датчик</string>
+    <string name="settings_ble_unbound">Датчик отвязан</string>
+    <string name="settings_ble_unbind_running">Чтобы отвязать датчик, поставьте измерение на паузу или сбросьте его.</string>
+    <string name="settings_ble_not_bound">BLE-датчик не привязан</string>
     <string name="choose_sensor_title">Источник расстояния</string>
     <string name="sensor_step_counter">Шагомер</string>
     <string name="sensor_ble_speed">Датчик скорости велосипеда (BLE)</string>

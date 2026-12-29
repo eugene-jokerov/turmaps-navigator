@@ -61,6 +61,8 @@ class MainActivity : AppCompatActivity() {
     private var currentTrack: List<GpxPoint> = emptyList()
     private var tracker: TrackPositionTracker? = null
     private var activeSource: SensorSource = SensorSource.STEP
+    /** Датчик, выбранный в настройках для запуска движения (IDLE). */
+    private var defaultSource: SensorSource = SensorSource.STEP
     private var service: MeasurementService? = null
     private var serviceBound = false
     private var serviceConnection: ServiceConnection? = null
@@ -89,6 +91,8 @@ class MainActivity : AppCompatActivity() {
     private var bleScanCallback: ScanCallback? = null
     /** Ожидаем, что пользователь включит геолокацию и мы продолжим сканирование. */
     private var pendingBleScanAfterLocation = false
+    /** «Продолжить» с BLE-датчиком отложено до выдачи разрешений/сканирования. */
+    private var pausedBluetoothResume = false
 
     private val openMbtilesDocument = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -114,7 +118,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            startMeasurement(SensorSource.STEP)
+            startSelectedSensor()
         } else {
             Toast.makeText(this, R.string.permission_activity_recognition_explanation, Toast.LENGTH_LONG).show()
         }
@@ -124,7 +128,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
         if (result.values.all { it }) {
-            startBleScan()
+            if (pausedBluetoothResume) {
+                pausedBluetoothResume = false
+                onResumeButtonClick()
+            } else {
+                startBleScan()
+            }
         } else {
             Toast.makeText(this, R.string.permission_bluetooth_explanation, Toast.LENGTH_LONG).show()
         }
@@ -143,6 +152,7 @@ class MainActivity : AppCompatActivity() {
         pointerView = findViewById(R.id.track_pointer)
         mbtilesStore = MbtilesStore(this)
         gpxStore = GpxStore(this)
+        defaultSource = loadDefaultSource()
 
         map.setTileSource(TileSourceFactory.MAPNIK)
         map.setMultiTouchControls(true)
@@ -649,66 +659,136 @@ class MainActivity : AppCompatActivity() {
         val t = tracker
         if (t == null || currentTrack.isEmpty()) return
         when (t.state) {
-            TrackPositionTracker.State.IDLE -> chooseSensor()
+            TrackPositionTracker.State.IDLE -> startSelectedSensor()
             TrackPositionTracker.State.RUNNING -> {
+                pausedBluetoothResume = false
                 t.pause()
                 updateStartButton()
                 updatePointerFromTracker()
                 MeasurementService.pause(this)
             }
-            TrackPositionTracker.State.PAUSED -> {
-                // Возобновляем через сервис: он запускает/восстанавливает
-                // датчик и продолжает отсчёт с сохранённой позиции. UI
-                // обновится по onProgressChanged; кнопку переключаем сразу,
-                // чтобы не было двойного нажатия.
-                t.resume()
-                updateStartButton()
-                requestNotificationPermissionIfNeeded()
-                MeasurementService.resume(this)
-            }
+            TrackPositionTracker.State.PAUSED -> onResumeButtonClick()
         }
     }
 
-    private fun chooseSensor() {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.choose_sensor_title)
-            .setItems(
-                arrayOf(
-                    getString(R.string.sensor_step_counter),
-                    getString(R.string.sensor_ble_speed),
-                ),
-            ) { _, which ->
-                if (which == 0) {
-                    // Разрешение ACTIVITY_RECOGNITION нужно только для аппаратного
-                    // шагомера; fallback по акселерометру работает без него.
-                    if (StepSensorSource.needsPermission() &&
-                        StepSensorSource.hasHardwareStepSensor(this) &&
-                        ContextCompat.checkSelfPermission(
-                            this,
-                            Manifest.permission.ACTIVITY_RECOGNITION,
-                        ) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        requestActivityRecognition.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                    } else {
-                        startMeasurement(SensorSource.STEP)
-                    }
-                } else {
-                    onBleSourceChosen()
-                }
+    /** «Продолжить» после паузы: датчик берётся из сохранённого прогресса. */
+    private fun onResumeButtonClick() {
+        val t = tracker ?: return
+        if (t.state != TrackPositionTracker.State.PAUSED) return
+        val source = activeSource
+        pausedBluetoothResume = true
+        if (source == SensorSource.STEP) {
+            // Разрешение ACTIVITY_RECOGNITION нужно только для аппаратного
+            // шагомера; fallback по акселерометру работает без него.
+            if (StepSensorSource.needsPermission() &&
+                StepSensorSource.hasHardwareStepSensor(this) &&
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.ACTIVITY_RECOGNITION,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestActivityRecognition.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                return
             }
-            .show()
+            pausedBluetoothResume = false
+            resumeMeasurement()
+        } else {
+            onBleSourceChosen()
+        }
     }
 
+    private fun resumeMeasurement() {
+        val t = tracker ?: return
+        if (t.state != TrackPositionTracker.State.PAUSED) return
+        // Возобновляем через сервис: он запускает/восстанавливает
+        // датчик и продолжает отсчёт с сохранённой позиции. UI
+        // обновится по onProgressChanged; кнопку переключаем сразу,
+        // чтобы не было двойного нажатия.
+        pausedBluetoothResume = false
+        t.resume()
+        updateStartButton()
+        requestNotificationPermissionIfNeeded()
+        MeasurementService.resume(this)
+    }
+
+    /**
+     * Запуск с датчика, выбранного в настройках. Если BLE-датчик отвязан
+     * или ещё не выбран — открываем сканирование.
+     */
+    private fun startSelectedSensor() {
+        if (defaultSource == SensorSource.STEP) {
+            // Разрешение ACTIVITY_RECOGNITION нужно только для аппаратного
+            // шагомера; fallback по акселерометру работает без него.
+            if (StepSensorSource.needsPermission() &&
+                StepSensorSource.hasHardwareStepSensor(this) &&
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.ACTIVITY_RECOGNITION,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestActivityRecognition.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+            } else {
+                startMeasurement(SensorSource.STEP)
+            }
+        } else {
+            onBleSourceChosen()
+        }
+    }
+
+    /**
+     * Перед стартом с BLE: проверяем разрешения; если датчик не выбран
+     * или отвязан — идём сканировать; если на Android 6–11 выключена
+     * геолокация — просим включить (сканирование продолжится само).
+     */
     private fun onBleSourceChosen() {
         val missing = requiredBluetoothPermissions().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
             requestBluetoothPermissions.launch(missing.toTypedArray())
+            return
+        }
+        val adapter = (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            pausedBluetoothResume = false
+            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isLocationEnabled()) {
+            pendingBleScanAfterLocation = true
+            showLocationOffDialog()
+            return
+        }
+        val address = savedBleAddress()
+        if (address.isNullOrEmpty()) {
+            pausedBluetoothResume = false
+            scanForCscDevices(adapter)
+        } else if (pausedBluetoothResume) {
+            resumeMeasurement()
         } else {
-            startBleScan()
+            startBleAuto()
         }
     }
+
+    /** Подключение к сохранённому BLE-датчику через фоновый сервис. */
+    private fun startBleAuto() {
+        val address = savedBleAddress()
+        if (address.isNullOrEmpty()) {
+            val adapter = (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            if (adapter != null) scanForCscDevices(adapter)
+            return
+        }
+        pausedBluetoothResume = false
+        // Если датчик ответит не за 8 с, сервис поставит паузу и подскажет
+        // выбрать датчик заново в списке.
+        requestNotificationPermissionIfNeeded()
+        MeasurementService.startBleAuto(this)
+    }
+
+    private fun savedBleAddress(): String? =
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(PREF_BLE_ADDRESS, null)
+            ?.takeIf { it.isNotEmpty() }
 
     private fun requiredBluetoothPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -799,11 +879,12 @@ class MainActivity : AppCompatActivity() {
 
         listView.setOnItemClickListener { _, _, position, _ ->
             val entry = listAdapter.getItem(position) ?: return@setOnItemClickListener
-            // В подписи хранится адрес последним токеном — по нему и ищем устройство.
-            val address = found.keys.firstOrNull { entry.contains(it) }
-                ?: return@setOnItemClickListener
-            dialog.dismiss()
-            connectBleSensor(address, found[address] ?: address)
+            // В подписи адрес стоит последним токеном — по нему и ищем устройство.
+            val address = entry.substringAfterLast(' ').trim()
+            if (address != entry && address in found) {
+                dialog.dismiss()
+                connectBleSensor(address, found[address] ?: address)
+            }
         }
         dialog.show()
 
@@ -925,10 +1006,31 @@ class MainActivity : AppCompatActivity() {
         return if (meters > 0.0) meters else TrackGeometry.STEP_METERS
     }
 
+    private fun loadDefaultSource(): SensorSource {
+        val name = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(PREF_DEFAULT_SOURCE, null)
+        return runCatching { SensorSource.valueOf(name ?: "") }.getOrDefault(SensorSource.STEP)
+    }
+
+    private fun saveDefaultSource(source: SensorSource) {
+        defaultSource = source
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(PREF_DEFAULT_SOURCE, source.name)
+            .commit()
+    }
+
+    private fun sourceTitle(source: SensorSource): String = getString(
+        when (source) {
+            SensorSource.STEP -> R.string.sensor_step_counter
+            SensorSource.BLE -> R.string.sensor_ble_speed
+        },
+    )
+
     private fun showSettingsDialog() {
         val wheelMm = (wheelCircumferenceMeters() * 1000).toInt()
         val stepText = String.format(java.util.Locale.US, "%.2f", stepLengthMeters())
         val items = arrayOf(
+            getString(R.string.settings_source_summary, sourceTitle(defaultSource)),
             getString(R.string.settings_wheel_summary, wheelMm),
             getString(R.string.settings_step_summary, stepText),
         )
@@ -936,11 +1038,69 @@ class MainActivity : AppCompatActivity() {
             .setTitle(R.string.settings_title)
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showWheelSettingsDialog()
-                    1 -> showStepLengthSettingsDialog()
+                    0 -> showSensorSettingsDialog()
+                    1 -> showWheelSettingsDialog()
+                    2 -> showStepLengthSettingsDialog()
                 }
             }
             .show()
+    }
+
+    /** Выбор датчика по умолчанию и управление привязанным BLE-датчиком. */
+    private fun showSensorSettingsDialog() {
+        val sources = listOf(SensorSource.STEP, SensorSource.BLE)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_sensor_title)
+            .setSingleChoiceItems(
+                sources.map { sourceTitle(it) }.toTypedArray(),
+                sources.indexOf(defaultSource),
+            ) { dialog, which ->
+                val chosen = sources[which]
+                saveDefaultSource(chosen)
+                dialog.dismiss()
+                // Сразу показываем привязанный датчик с возможностью отвязать.
+                if (chosen == SensorSource.BLE && savedBleAddress() != null) {
+                    showBleDeviceDialog()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Показывает привязанный BLE-датчик и позволяет его отвязать. */
+    private fun showBleDeviceDialog() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val address = prefs.getString(PREF_BLE_ADDRESS, null).orEmpty()
+        val name = prefs.getString(PREF_BLE_NAME, null).orEmpty()
+        if (address.isEmpty()) {
+            Toast.makeText(this, R.string.settings_ble_not_bound, Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Пока измерение идёт или на паузе, датчик нужен для продолжения —
+        // отвязать его можно после сброса измерения.
+        val canUnbind = tracker?.state == TrackPositionTracker.State.IDLE
+        val message = getString(
+            R.string.settings_ble_bound_message,
+            name.ifEmpty { address },
+            address,
+        ) + if (canUnbind) "" else "\n\n" + getString(R.string.settings_ble_unbind_running)
+        val builder = AlertDialog.Builder(this)
+            .setTitle(R.string.settings_ble_bound_title)
+            .setMessage(message)
+            .setNegativeButton(android.R.string.cancel, null)
+        if (canUnbind) {
+            builder.setNeutralButton(R.string.settings_ble_unbind) { _, _ ->
+                prefs.edit()
+                    .remove(PREF_BLE_ADDRESS)
+                    .remove(PREF_BLE_NAME)
+                    .commit()
+                // При отвязке датчика возвращаемся к шагомеру, чтобы «Старт»
+                // сразу запускал движение без поиска датчика.
+                saveDefaultSource(SensorSource.STEP)
+                Toast.makeText(this, R.string.settings_ble_unbound, Toast.LENGTH_SHORT).show()
+            }
+        }
+        builder.show()
     }
 
     private fun showStepLengthSettingsDialog() {
@@ -1021,7 +1181,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 MeasurementService.startStep(this)
             }
-            SensorSource.BLE -> MeasurementService.startBleAuto(this)
+            SensorSource.BLE -> {
+                if (savedBleAddress() == null) {
+                    onBleSourceChosen()
+                } else {
+                    MeasurementService.startBleAuto(this)
+                }
+            }
         }
     }
 
@@ -1123,6 +1289,7 @@ class MainActivity : AppCompatActivity() {
         const val PREFS_NAME = "turmaps_prefs"
         const val PREF_WHEEL_MM = "wheel_mm"
         const val PREF_STEP_METERS = "step_meters"
+        const val PREF_DEFAULT_SOURCE = "default_source"
         const val PREF_BLE_ADDRESS = "ble_address"
         const val PREF_BLE_NAME = "ble_name"
         const val RECONNECT_FALLBACK_MS = 8_000L
