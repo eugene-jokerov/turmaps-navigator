@@ -10,8 +10,18 @@ class TrackPositionTracker(points: List<GpxPoint>) {
 
     val geometry: TrackGeometry = TrackGeometry(points)
 
-    /** Пройденное расстояние от начала трека (метры). */
+    /**
+     * Пройденное расстояние от начала трека (метры) — позиция на треке.
+     * Ограничено длиной трека и меняется при перетаскивании указателя.
+     */
     var distance: Double = 0.0
+        private set
+
+    /**
+     * Пройденное расстояние по датчикам движения (метры, без ограничения
+     * длиной трека и без влияния перетаскивания указателя).
+     */
+    var sensorDistance: Double = 0.0
         private set
 
     /** Режим движения. */
@@ -22,21 +32,28 @@ class TrackPositionTracker(points: List<GpxPoint>) {
     val currentPosition: GeoPos
         get() = geometry.pointAt(distance)
 
-    /** Прибавить приращение расстояния, если движение активно. */
+    /** Прибавить приращение расстояния датчиков, если движение активно. */
     fun addDistance(deltaMeters: Double) {
         if (state != State.RUNNING || deltaMeters <= 0.0) return
+        sensorDistance += deltaMeters
         distance = (distance + deltaMeters).coerceIn(0.0, geometry.totalLength)
     }
 
     /** Старт с начала трека (сброс). */
     fun start() {
         distance = 0.0
+        sensorDistance = 0.0
         state = State.RUNNING
     }
 
     /** Старт с сохранённой позиции (восстановление после поворота экрана). */
-    fun restore(distance: Double, state: State) {
+    fun restore(distance: Double, state: State, sensorDistance: Double = distance) {
         this.distance = distance.coerceIn(0.0, geometry.totalLength)
+        this.sensorDistance = if (sensorDistance.isFinite() && sensorDistance > 0.0) {
+            sensorDistance
+        } else {
+            0.0
+        }
         this.state = state
     }
 
@@ -50,6 +67,7 @@ class TrackPositionTracker(points: List<GpxPoint>) {
 
     fun stop() {
         distance = 0.0
+        sensorDistance = 0.0
         state = State.IDLE
     }
 

@@ -73,10 +73,11 @@ class MainActivity : AppCompatActivity() {
             distance: Double,
             state: TrackPositionTracker.State,
             source: SensorSource,
+            sensorDistance: Double,
         ) {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                applyProgress(distance, state, source)
+                applyProgress(distance, state, source, sensorDistance)
             }
         }
 
@@ -226,7 +227,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 saved.state
             }
-            t.restore(saved.distance, state)
+            t.restore(saved.distance, state, saved.sensorDistance)
             updateStartButton()
             updateDistanceText()
             updatePointerFromTracker()
@@ -235,10 +236,15 @@ class MainActivity : AppCompatActivity() {
         bindMeasurementService()
     }
 
-    private fun applyProgress(distance: Double, state: TrackPositionTracker.State, source: SensorSource) {
+    private fun applyProgress(
+        distance: Double,
+        state: TrackPositionTracker.State,
+        source: SensorSource,
+        sensorDistance: Double,
+    ) {
         val t = tracker ?: return
         activeSource = source
-        t.restore(distance, state)
+        t.restore(distance, state, sensorDistance)
         if (state == TrackPositionTracker.State.IDLE) {
             pointerView.clearPosition()
         }
@@ -292,7 +298,7 @@ class MainActivity : AppCompatActivity() {
             // только что создан (после поворота/запуска).
             val progress = s.fetchProgress()
             s.setListener(serviceListener)
-            applyProgress(progress.distance, progress.state, progress.source)
+            applyProgress(progress.distance, progress.state, progress.source, progress.sensorDistance)
         }
     }
 
@@ -1266,7 +1272,7 @@ class MainActivity : AppCompatActivity() {
         val show = gpxImported && t != null && t.state != TrackPositionTracker.State.IDLE
         distanceText.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
         if (show && t != null) {
-            distanceText.text = DistanceFormat.format(t.distance)
+            distanceText.text = DistanceFormat.format(t.sensorDistance)
         }
     }
 

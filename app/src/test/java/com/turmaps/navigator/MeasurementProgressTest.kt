@@ -11,8 +11,16 @@ class MeasurementProgressTest {
             distance = 1234.5,
             state = TrackPositionTracker.State.RUNNING,
             source = SensorSource.BLE,
+            sensorDistance = 1500.0,
         )
         assertEquals(original, MeasurementProgress.fromJson(original.toJson()))
+    }
+
+    @Test
+    fun oldThreeLineFormatUsesDistanceAsSensorDistance() {
+        val p = MeasurementProgress.fromJson("120.0\nPAUSED\nSTEP")
+        assertEquals(120.0, p.distance, 1e-9)
+        assertEquals(120.0, p.sensorDistance, 1e-9)
     }
 
     @Test

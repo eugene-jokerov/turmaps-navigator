@@ -92,4 +92,35 @@ class TrackPositionTrackerTest {
         t.restore(t.geometry.totalLength + 500.0, TrackPositionTracker.State.RUNNING)
         assertEquals(t.geometry.totalLength, t.distance, 1e-6)
     }
+
+    @Test
+    fun sensorDistanceNotClampedByTrackLength() {
+        val t = TrackPositionTracker(track)
+        t.start()
+        val total = t.geometry.totalLength
+        t.addDistance(total * 2)
+        assertEquals(total, t.distance, 1e-6)
+        assertEquals(total * 2, t.sensorDistance, 1e-6)
+    }
+
+    @Test
+    fun moveToDoesNotChangeSensorDistance() {
+        val t = TrackPositionTracker(track)
+        t.start()
+        t.addDistance(20.0)
+        t.moveTo(GpxPoint(0.0, 0.01))
+        assertEquals(20.0, t.sensorDistance, 1e-9)
+    }
+
+    @Test
+    fun restoreSensorDistanceAndResetOnStop() {
+        val t = TrackPositionTracker(track)
+        t.restore(50.0, TrackPositionTracker.State.PAUSED, 70.0)
+        assertEquals(50.0, t.distance, 1e-9)
+        assertEquals(70.0, t.sensorDistance, 1e-9)
+        t.stop()
+        assertEquals(0.0, t.sensorDistance, 1e-9)
+        t.restore(50.0, TrackPositionTracker.State.PAUSED)
+        assertEquals(50.0, t.sensorDistance, 1e-9)
+    }
 }

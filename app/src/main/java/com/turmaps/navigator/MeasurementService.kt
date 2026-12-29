@@ -40,6 +40,7 @@ class MeasurementService : Service() {
             distance: Double,
             state: TrackPositionTracker.State,
             source: SensorSource,
+            sensorDistance: Double,
         )
 
         /** Короткое сообщение (тост/уведомление), которое сервис хочет показать. */
@@ -97,7 +98,7 @@ class MeasurementService : Service() {
         listener = l
         if (l != null) {
             if (currentTracker == null) fetchProgress()
-            l.onProgressChanged(progress.distance, progress.state, progress.source)
+            l.onProgressChanged(progress.distance, progress.state, progress.source, progress.sensorDistance)
         }
     }
 
@@ -134,7 +135,7 @@ class MeasurementService : Service() {
             t.stop()
             progress = progress.copy(state = TrackPositionTracker.State.IDLE)
             persist()
-            listener?.onProgressChanged(0.0, TrackPositionTracker.State.IDLE, progress.source)
+            listener?.onProgressChanged(0.0, TrackPositionTracker.State.IDLE, progress.source, 0.0)
             stopSelf()
             return
         }
@@ -229,7 +230,7 @@ class MeasurementService : Service() {
         if (t.state != TrackPositionTracker.State.RUNNING) return
         t.pause()
         activeSensor?.stop()
-        progress = progress.copy(distance = t.distance, state = t.state)
+        progress = progress.copy(distance = t.distance, state = t.state, sensorDistance = t.sensorDistance)
         persist()
         dispatchProgress()
         // На паузе сервис можно остановить: состояние сохранено и будет
@@ -248,7 +249,11 @@ class MeasurementService : Service() {
         if (t.state != TrackPositionTracker.State.PAUSED) return
         // Уведомление-foreground должно появиться немедленно (требование
         // startForegroundService на API 26+), датчик подключаем следом.
-        progress = progress.copy(distance = t.distance, state = TrackPositionTracker.State.RUNNING)
+        progress = progress.copy(
+            distance = t.distance,
+            state = TrackPositionTracker.State.RUNNING,
+            sensorDistance = t.sensorDistance,
+        )
         enterForeground()
         ensureSensor()
         val sensor = activeSensor
@@ -268,7 +273,7 @@ class MeasurementService : Service() {
             return
         }
         t.resume()
-        progress = progress.copy(distance = t.distance, state = t.state)
+        progress = progress.copy(distance = t.distance, state = t.state, sensorDistance = t.sensorDistance)
         if (sensor is BleCscSensor) {
             bleConnected = false
         }
@@ -348,7 +353,7 @@ class MeasurementService : Service() {
     private fun stopAndFinish() {
         stopActiveSensor()
         currentTracker?.stop()
-        progress = progress.copy(distance = 0.0, state = TrackPositionTracker.State.IDLE)
+        progress = progress.copy(distance = 0.0, state = TrackPositionTracker.State.IDLE, sensorDistance = 0.0)
         persist()
         dispatchProgress()
         stopForegroundCompat()
@@ -364,8 +369,8 @@ class MeasurementService : Service() {
             val t = currentTracker ?: return@post
             if (t.state != TrackPositionTracker.State.RUNNING) return@post
             t.addDistance(deltaMeters)
-            progress = progress.copy(distance = t.distance, state = t.state)
-            listener?.onProgressChanged(t.distance, t.state, progress.source)
+            progress = progress.copy(distance = t.distance, state = t.state, sensorDistance = t.sensorDistance)
+            listener?.onProgressChanged(t.distance, t.state, progress.source, t.sensorDistance)
             persist()
             // Уведомление обновляем не чаще раза в секунду (шаги приходят
             // часто, а перерисовка шторки на каждый шаг не нужна).
@@ -416,7 +421,7 @@ class MeasurementService : Service() {
         if (saved.state == TrackPositionTracker.State.IDLE) return false
         progress = saved
         val t = TrackPositionTracker(track)
-        t.restore(saved.distance, saved.state)
+        t.restore(saved.distance, saved.state, saved.sensorDistance)
         currentTracker = t
         return true
     }
@@ -428,7 +433,7 @@ class MeasurementService : Service() {
     }
 
     private fun dispatchProgress() {
-        listener?.onProgressChanged(progress.distance, progress.state, progress.source)
+        listener?.onProgressChanged(progress.distance, progress.state, progress.source, progress.sensorDistance)
         updateNotification()
     }
 
@@ -513,7 +518,7 @@ class MeasurementService : Service() {
         )
         val text = getString(
             R.string.notification_distance,
-            String.format(java.util.Locale.US, "%.1f", progress.distance),
+            String.format(java.util.Locale.US, "%.1f", progress.sensorDistance),
             stateText,
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
