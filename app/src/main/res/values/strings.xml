@@ -79,7 +79,6 @@
     <string name="notification_paused">Пауза</string>
     <string name="notification_idle">Остановлено</string>
     <string name="notification_distance">Пройдено: %1$s м · %2$s</string>
-    <string name="measure_distance">Пройдено: %1$s</string>
     <string name="notification_action_pause">Пауза</string>
     <string name="notification_action_resume">Продолжить</string>
     <string name="notification_action_stop">Сбросить</string>

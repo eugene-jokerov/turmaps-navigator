@@ -1266,10 +1266,7 @@ class MainActivity : AppCompatActivity() {
         val show = gpxImported && t != null && t.state != TrackPositionTracker.State.IDLE
         distanceText.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
         if (show && t != null) {
-            distanceText.text = getString(
-                R.string.measure_distance,
-                DistanceFormat.format(t.distance),
-            )
+            distanceText.text = DistanceFormat.format(t.distance)
         }
     }
 
