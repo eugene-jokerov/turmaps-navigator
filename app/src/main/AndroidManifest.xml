@@ -8,6 +8,15 @@
     <!-- Фоновое измерение: Foreground Service с постоянным уведомлением. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!--
+        Тип health (шагомер/акселерометр): на Android 14+ для запуска health FGS
+        нужно одно из условий — BODY_SENSORS/ACTIVITY_RECOGNITION (runtime) или
+        HIGH_SAMPLING_RATE_SENSORS в манифесте. Runtime-разрешение для fallback
+        по акселерометру не запрашиваем, поэтому объявляем HIGH_SAMPLING_RATE_SENSORS
+        (обычное разрешение, выдача не требуется).
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <!-- Уведомления (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -51,7 +60,7 @@
         <service
             android:name=".MeasurementService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|health" />
     </application>
 
 </manifest>

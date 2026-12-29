@@ -22,8 +22,11 @@ import androidx.core.content.ContextCompat
  *
  * Держит датчик (шагомер или BLE CSC) и прогресс ([MeasurementProgress]) в
  * памяти процесса, пока измерение не остановлено. Постоянное уведомление с
- * `foregroundServiceType="connectedDevice"` не даёт системе убить сервис,
- * когда приложение свёрнуто, — пройденное продолжает считаться.
+ * `foregroundServiceType="connectedDevice|health"` не даёт системе убить
+ * сервис, когда приложение свёрнуто, — пройденное продолжает считаться.
+ * Тип для `startForeground` выбирается по источнику ([foregroundServiceTypeFor]):
+ * шагомер/акселерометр — `health`, BLE — `connectedDevice` (на Android 14+
+ * у каждого типа свои предпосылки запуска).
  *
  * Activity подключается к сервису через [Listener], чтобы отображать
  * указатель; сам сервис от Activity не зависит. Прогресс дублируется в
@@ -454,21 +457,33 @@ class MeasurementService : Service() {
     private fun enterForeground() {
         createChannel()
         val notification = buildNotification()
+        val type = foregroundServiceTypeFor(progress.source)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-                )
+                startForeground(NOTIFICATION_ID, notification, type)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
             foregroundStarted = true
-        } catch (_: Throwable) {
-            // Если систему не удалось перевести в foreground (например, нет
-            // разрешения), работаем без уведомления, пока жив процесс.
+        } catch (_: RuntimeException) {
+            // Не удалось стать foreground-сервисом: без уведомления Android 9+
+            // перестаёт выдавать события сенсоров в фоне, поэтому сообщаем
+            // пользователю, а не делаем вид, что измерение идёт в фоне.
             foregroundStarted = false
+            notifyMessage(getString(R.string.notification_foreground_failed))
+        }
+    }
+
+    /**
+     * Тип foreground-сервиса по источнику движения: для шагомера/акселерометра
+     * — health (требование Android 14+ для фитнес-трекинга), для BLE-датчика —
+     * connectedDevice (взаимодействие с внешним устройством по Bluetooth).
+     */
+    private fun foregroundServiceTypeFor(source: SensorSource): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        return when (source) {
+            SensorSource.STEP -> ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+            SensorSource.BLE -> ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         }
     }
 

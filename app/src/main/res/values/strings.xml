@@ -84,6 +84,7 @@
     <string name="notification_action_stop">Сбросить</string>
     <string name="sensor_ble_reconnect_hint">BLE-датчик не подключён — выберите датчик заново</string>
     <string name="permission_notifications_explanation">Для показа хода измерения в уведомлении нужно разрешение на уведомления.</string>
+    <string name="notification_foreground_failed">Не удалось запустить фоновое измерение — в свёрнутом виде шаги не считаются</string>
     <string name="permission_activity_recognition_explanation">Для подсчёта шагов нужно разрешение на распознавание активности.</string>
     <string name="permission_bluetooth_explanation">Для работы с BLE-датчиком нужно разрешение на Bluetooth.</string>
 </resources>
