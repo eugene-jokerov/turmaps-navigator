@@ -572,6 +572,7 @@ class MainActivity : AppCompatActivity() {
         pointerView.setPointerVisible(false)
         updateGpxButton()
         updateMeasureControlsVisibility()
+        updateDistanceText()
     }
 
     private fun removeGpxOverlays() {
@@ -1044,6 +1045,7 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.settings_source_summary, sourceTitle(defaultSource)),
             getString(R.string.settings_wheel_summary, wheelMm),
             getString(R.string.settings_step_summary, stepText),
+            getString(R.string.settings_reset_distance),
         )
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
@@ -1052,6 +1054,7 @@ class MainActivity : AppCompatActivity() {
                     0 -> showSensorSettingsDialog()
                     1 -> showWheelSettingsDialog()
                     2 -> showStepLengthSettingsDialog()
+                    3 -> resetDistance()
                 }
             }
             .show()
@@ -1235,12 +1238,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Сброс пройденного расстояния: данные датчиков обнуляются, указатель — в начало трека. */
+    private fun resetDistance() {
+        val t = tracker ?: return
+        // Снимаем измерение (сервис/датчик останавливаются), обнуляем позицию
+        // на треке и расстояние по датчикам; указатель возвращается в начало.
+        MeasurementService.stop(this)
+        t.stop()
+        activeSource = SensorSource.STEP
+        MeasurementService.saveProgress(this, MeasurementProgress())
+        updateStartButton()
+        updateDistanceText()
+        updatePointerFromTracker()
+        pointerView.clearPosition()
+        // Показываем начало трека (только визуально, измерение не запускаем).
+        if (currentTrack.isNotEmpty()) {
+            map.controller.setCenter(GeoPoint(currentTrack.first().lat, currentTrack.first().lon))
+        }
+        Toast.makeText(this, R.string.settings_reset_done, Toast.LENGTH_SHORT).show()
+    }
+
     private fun stopMeasurement() {
         MeasurementService.stop(this)
         tracker?.stop()
         activeSource = SensorSource.STEP
         MeasurementService.saveProgress(this, MeasurementProgress())
         updateStartButton()
+        updateDistanceText()
         updatePointerFromTracker()
         pointerView.clearPosition()
     }
