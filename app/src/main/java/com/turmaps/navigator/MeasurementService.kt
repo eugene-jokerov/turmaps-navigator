@@ -315,6 +315,8 @@ class MeasurementService : Service() {
     }
 
     private fun createBleSensor(address: String, name: String) {
+        // Сбрасываем возможное старое BLE-соединение прошлого запуска.
+        stopActiveSensor()
         val sensor = BleCscSensor(
             context = this,
             wheelCircumferenceMeters = wheelCircumferenceMeters(),

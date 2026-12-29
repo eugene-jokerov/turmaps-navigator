@@ -1046,18 +1046,34 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Выбор датчика по умолчанию и управление привязанным BLE-датчиком. */
+    /**
+     * Выбор датчика по умолчанию и управление привязанным BLE-датчиком.
+     *
+     * Отдельный пункт выбора, потому что тестовое подключение к BLE-датчику
+     * могло оставить сохранённое состояние измерения в PAUSED с источником
+     * BLE — тогда «Старт» подхватит старый BLE-датчик вместо шагомера.
+     */
     private fun showSensorSettingsDialog() {
         val sources = listOf(SensorSource.STEP, SensorSource.BLE)
+        val items = sources.map { source ->
+            if (source == defaultSource) "✓ ${sourceTitle(source)}" else sourceTitle(source)
+        }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_sensor_title)
-            .setSingleChoiceItems(
-                sources.map { sourceTitle(it) }.toTypedArray(),
-                sources.indexOf(defaultSource),
-            ) { dialog, which ->
+            .setItems(items) { _, which ->
                 val chosen = sources[which]
                 saveDefaultSource(chosen)
-                dialog.dismiss()
+                // Если измерение было на паузе с другим датчиком, сбрасываем
+                // сохранённый прогресс: «Старт» запустит выбранный датчик с
+                // начала, а не BLE-датчик из старой паузы.
+                if (tracker?.state == TrackPositionTracker.State.PAUSED) {
+                    tracker?.stop()
+                    activeSource = chosen
+                    MeasurementService.saveProgress(this, MeasurementProgress(source = chosen))
+                    updateStartButton()
+                    updatePointerFromTracker()
+                    pointerView.clearPosition()
+                }
                 // Сразу показываем привязанный датчик с возможностью отвязать.
                 if (chosen == SensorSource.BLE && savedBleAddress() != null) {
                     showBleDeviceDialog()
@@ -1094,6 +1110,14 @@ class MainActivity : AppCompatActivity() {
                     .remove(PREF_BLE_ADDRESS)
                     .remove(PREF_BLE_NAME)
                     .commit()
+                // Сохранённая пауза с BLE-источником не должна подхватывать
+                // отвязанный датчик: сбрасываем её (отвязка доступна только в IDLE).
+                tracker?.stop()
+                activeSource = SensorSource.STEP
+                MeasurementService.saveProgress(this, MeasurementProgress(source = SensorSource.STEP))
+                updateStartButton()
+                updatePointerFromTracker()
+                pointerView.clearPosition()
                 // При отвязке датчика возвращаемся к шагомеру, чтобы «Старт»
                 // сразу запускал движение без поиска датчика.
                 saveDefaultSource(SensorSource.STEP)
