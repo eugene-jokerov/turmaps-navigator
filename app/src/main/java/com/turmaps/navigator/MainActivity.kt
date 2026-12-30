@@ -122,8 +122,18 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            startSelectedSensor()
+            if (pausedBluetoothResume) {
+                // Разрешение запрашивали для «Продолжить»: идём в resume,
+                // а не в старт с датчика из настроек.
+                pausedBluetoothResume = false
+                resumeMeasurement()
+            } else if (StepSensorSource.hasHardwareStepSensor(this)) {
+                // Пользователь мог успеть сменить датчик в настройках, пока
+                // открыт диалог разрешения.
+                startSelectedSensor()
+            }
         } else {
+            pausedBluetoothResume = false
             Toast.makeText(this, R.string.permission_activity_recognition_explanation, Toast.LENGTH_LONG).show()
         }
     }
@@ -719,7 +729,6 @@ class MainActivity : AppCompatActivity() {
         val t = tracker ?: return
         if (t.state != TrackPositionTracker.State.PAUSED) return
         val source = activeSource
-        pausedBluetoothResume = true
         if (source == SensorSource.STEP) {
             // Разрешение ACTIVITY_RECOGNITION нужно только для аппаратного
             // шагомера; fallback по акселерометру работает без него.
@@ -730,12 +739,14 @@ class MainActivity : AppCompatActivity() {
                     Manifest.permission.ACTIVITY_RECOGNITION,
                 ) != PackageManager.PERMISSION_GRANTED
             ) {
+                pausedBluetoothResume = true
                 requestActivityRecognition.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                 return
             }
             pausedBluetoothResume = false
             resumeMeasurement()
         } else {
+            pausedBluetoothResume = true
             onBleSourceChosen()
         }
     }
@@ -797,7 +808,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isLocationEnabled()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            savedBleAddress().isNullOrEmpty() &&
+            !isLocationEnabled()
+        ) {
             pendingBleScanAfterLocation = true
             showLocationOffDialog()
             return
@@ -807,6 +821,8 @@ class MainActivity : AppCompatActivity() {
             pausedBluetoothResume = false
             scanForCscDevices(adapter)
         } else if (pausedBluetoothResume) {
+            // «Продолжить»: по привязанному датчику продолжает сервис сам
+            // (resume() восстановит источник BLE и подключит датчик).
             resumeMeasurement()
         } else {
             startBleAuto()
@@ -903,7 +919,9 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(android.R.string.cancel) { _, _ ->
                 pendingBleScanAfterLocation = false
+                pausedBluetoothResume = false
             }
+            .setOnCancelListener { pausedBluetoothResume = false }
             .show()
     }
 
@@ -918,6 +936,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.sensor_ble_scan_hint)
             .setView(listView)
             .setNegativeButton(R.string.sensor_ble_stop_scan, null)
+            .setOnCancelListener { pausedBluetoothResume = false }
             .create()
 
         listView.setOnItemClickListener { _, _, position, _ ->
@@ -1119,9 +1138,15 @@ class MainActivity : AppCompatActivity() {
                     updatePointerFromTracker()
                     pointerView.clearPosition()
                 }
-                // Сразу показываем привязанный датчик с возможностью отвязать.
-                if (chosen == SensorSource.BLE && savedBleAddress() != null) {
-                    showBleDeviceDialog()
+                // Сразу показываем привязанный датчик с возможностью отвязать,
+                // а если датчик ещё не привязан — запускаем его поиск.
+                if (chosen == SensorSource.BLE) {
+                    if (savedBleAddress() != null) {
+                        showBleDeviceDialog()
+                    } else {
+                        pausedBluetoothResume = false
+                        onBleSourceChosen()
+                    }
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1169,6 +1194,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, R.string.settings_ble_unbound, Toast.LENGTH_SHORT).show()
             }
         }
+        builder.setOnCancelListener { pausedBluetoothResume = false }
         builder.show()
     }
 
