@@ -78,6 +78,13 @@ class MeasurementService : Service() {
                 val name = intent.getStringExtra(EXTRA_NAME) ?: address
                 if (!address.isNullOrEmpty()) startBleDevice(address, name ?: address)
             }
+            ACTION_SWITCH_STEP -> switchToStep()
+            ACTION_SWITCH_BLE_AUTO -> switchToBleAuto()
+            ACTION_SWITCH_BLE_DEVICE -> {
+                val address = intent.getStringExtra(EXTRA_ADDRESS)
+                val name = intent.getStringExtra(EXTRA_NAME) ?: address
+                if (!address.isNullOrEmpty()) switchToBleDevice(address, name ?: address)
+            }
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_STOP -> stopAndFinish()
@@ -136,9 +143,7 @@ class MeasurementService : Service() {
             state = TrackPositionTracker.State.RUNNING,
             source = SensorSource.STEP,
         )
-        val step = StepSensorSource(this, stepLengthMeters()) { delta -> onDistance(delta) }
-        if (!step.available) {
-            notifyMessage(getString(R.string.sensor_no_step_counter))
+        val step = createStepSensor(notifyFallback = true) ?: run {
             t.stop()
             progress = progress.copy(state = TrackPositionTracker.State.IDLE)
             persist()
@@ -150,11 +155,76 @@ class MeasurementService : Service() {
         step.start()
         enterForeground()
         acquireWakeLock()
-        if (step.isUsingAccelerometer()) {
-            notifyMessage(getString(R.string.sensor_accelerometer_fallback))
-        }
         dispatchProgress()
         persist()
+    }
+
+    /** Создаёт шагомер; null — если ни шагомера, ни акселерометра нет. */
+    private fun createStepSensor(notifyFallback: Boolean): StepSensorSource? {
+        val step = StepSensorSource(this, stepLengthMeters()) { delta -> onDistance(delta) }
+        if (!step.available) {
+            notifyMessage(getString(R.string.sensor_no_step_counter))
+            return null
+        }
+        if (notifyFallback && step.isUsingAccelerometer()) {
+            notifyMessage(getString(R.string.sensor_accelerometer_fallback))
+        }
+        return step
+    }
+
+    // ------------------------------------------------------------------
+    // Смена датчика на ходу (расстояние и позиция сохраняются)
+    // ------------------------------------------------------------------
+
+    /**
+     * Переводит идущее измерение на шагомер: останавливает прежний датчик,
+     * сохраняет пройденное расстояние и позицию на треке и запускает шагомер.
+     */
+    private fun switchToStep() {
+        if (!restoreIfNeeded()) return
+        val t = currentTracker ?: return
+        if (t.state != TrackPositionTracker.State.RUNNING) return
+        val step = createStepSensor(notifyFallback = true)
+        if (step == null) {
+            // Шагомера нет — прежний датчик уже остановлен; ставим паузу,
+            // чтобы пользователь увидел сообщение и выбрал другой датчик.
+            pauseInternal()
+            dispatchProgress()
+            return
+        }
+        activeSensor = step
+        progress = progress.copy(source = SensorSource.STEP, state = TrackPositionTracker.State.RUNNING)
+        persist()
+        // Тип foreground-сервиса зависит от источника: перезапускаем уведомление.
+        stopForegroundCompat()
+        enterForeground()
+        acquireWakeLock()
+        step.start()
+        dispatchProgress()
+    }
+
+    private fun switchToBleAuto() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val address = prefs.getString(PREF_BLE_ADDRESS, null)
+        val name = prefs.getString(PREF_BLE_NAME, address)
+        if (address.isNullOrEmpty()) return
+        switchToBleDevice(address, name ?: address)
+    }
+
+    private fun switchToBleDevice(address: String, name: String) {
+        if (!restoreIfNeeded()) return
+        val t = currentTracker ?: return
+        if (t.state != TrackPositionTracker.State.RUNNING) return
+        releaseWakeLock()
+        val sensor = createBleSensor(address, name) ?: return
+        activeSensor = sensor
+        progress = progress.copy(source = SensorSource.BLE, state = TrackPositionTracker.State.RUNNING)
+        persist()
+        // Меняем тип foreground-сервиса на connectedDevice.
+        stopForegroundCompat()
+        enterForeground()
+        sensor.start()
+        dispatchProgress()
     }
 
     private fun startBleAuto() {
@@ -332,7 +402,8 @@ class MeasurementService : Service() {
         }
     }
 
-    private fun createBleSensor(address: String, name: String) {
+    /** Создаёт и подключает BLE-датчик; null — если BLE не поддерживается. */
+    private fun createBleSensor(address: String, name: String): BleCscSensor? {
         // Сбрасываем возможное старое BLE-соединение прошлого запуска.
         stopActiveSensor()
         val sensor = BleCscSensor(
@@ -355,9 +426,13 @@ class MeasurementService : Service() {
                 }
             },
         )
-        if (!sensor.supported) return
+        if (!sensor.supported) {
+            notifyMessage(getString(R.string.sensor_no_ble_support))
+            return null
+        }
         activeSensor = sensor
         sensor.connect(address, name)
+        return sensor
     }
 
     /**
@@ -704,6 +779,9 @@ class MeasurementService : Service() {
         const val ACTION_START_BLE_AUTO = "com.turmaps.navigator.action.START_BLE_AUTO"
         const val ACTION_START_BLE_DEVICE = "com.turmaps.navigator.action.START_BLE_DEVICE"
         const val ACTION_PAUSE = "com.turmaps.navigator.action.PAUSE"
+        const val ACTION_SWITCH_STEP = "com.turmaps.navigator.action.SWITCH_STEP"
+        const val ACTION_SWITCH_BLE_AUTO = "com.turmaps.navigator.action.SWITCH_BLE_AUTO"
+        const val ACTION_SWITCH_BLE_DEVICE = "com.turmaps.navigator.action.SWITCH_BLE_DEVICE"
         const val ACTION_RESUME = "com.turmaps.navigator.action.RESUME"
         const val ACTION_STOP = "com.turmaps.navigator.action.STOP"
         const val ACTION_MOVE_TO = "com.turmaps.navigator.action.MOVE_TO"
@@ -734,6 +812,9 @@ class MeasurementService : Service() {
             val needsForeground = intent.action == ACTION_START_STEP ||
                 intent.action == ACTION_START_BLE_AUTO ||
                 intent.action == ACTION_START_BLE_DEVICE ||
+                intent.action == ACTION_SWITCH_STEP ||
+                intent.action == ACTION_SWITCH_BLE_AUTO ||
+                intent.action == ACTION_SWITCH_BLE_DEVICE ||
                 intent.action == ACTION_RESUME
             try {
                 if (needsForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -760,6 +841,26 @@ class MeasurementService : Service() {
             sendAction(
                 context,
                 Intent().setAction(ACTION_START_BLE_DEVICE)
+                    .putExtra(EXTRA_ADDRESS, address)
+                    .putExtra(EXTRA_NAME, name),
+            )
+        }
+
+        /** Переводит идущее измерение на шагомер (расстояние сохраняется). */
+        fun switchToStep(context: Context) {
+            sendAction(context, Intent().setAction(ACTION_SWITCH_STEP))
+        }
+
+        /** Переводит идущее измерение на привязанный BLE-датчик. */
+        fun switchToBleAuto(context: Context) {
+            sendAction(context, Intent().setAction(ACTION_SWITCH_BLE_AUTO))
+        }
+
+        /** Переводит идущее измерение на BLE-датчик [address]. */
+        fun switchToBleDevice(context: Context, address: String, name: String) {
+            sendAction(
+                context,
+                Intent().setAction(ACTION_SWITCH_BLE_DEVICE)
                     .putExtra(EXTRA_ADDRESS, address)
                     .putExtra(EXTRA_NAME, name),
             )
