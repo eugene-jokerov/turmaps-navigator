@@ -71,10 +71,26 @@ class TrackPositionTracker(points: List<GpxPoint>) {
         state = State.IDLE
     }
 
-    /** Перетаскивание указателя: переместить на ближайшую точку трека к [point]. */
+    /**
+     * Перетаскивание указателя: переместить на ближайшую точку трека к
+     * [point]. Следующие приращения датчиков продолжаются от новой позиции.
+     */
     fun moveTo(point: GpxPoint) {
         val nearest = geometry.nearestOnTrack(point)
         distance = nearest.distanceAlong.coerceIn(0.0, geometry.totalLength)
+    }
+
+    /**
+     * Переместить указатель на [newDistance] (в пределах трека) от внешнего
+     * источника (сервис измерения во время движения). [sensorDistance] —
+     * актуальное расстояние по датчикам, сохраняется как есть.
+     */
+    fun moveToDistance(newDistance: Double, sensorDistance: Double) {
+        if (!newDistance.isFinite() || newDistance < 0.0) return
+        distance = newDistance.coerceIn(0.0, geometry.totalLength)
+        if (sensorDistance.isFinite() && sensorDistance >= 0.0) {
+            this.sensorDistance = sensorDistance
+        }
     }
 
     enum class State { IDLE, RUNNING, PAUSED }

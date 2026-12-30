@@ -77,6 +77,23 @@ class TrackPointerView @JvmOverloads constructor(
         canvas.drawCircle(centerX, centerY, radius, strokePaint)
     }
 
+    /**
+     * Указатель лежит поверх карты на весь экран: если не попали в него,
+     * возвращаем false, чтобы событие ушло карте (жесты/кнопки).
+     * Раньше false возвращался только из [onTouchEvent], но ViewGroup
+     * (FrameLayout) не доставлял событие в onTouchEvent, пока View не
+     * сделан кликабельным, — поэтому решаем здесь, в dispatch.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!visible || !hasPosition) return false
+        if (!dragging && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val dx = event.x - centerX
+            val dy = event.y - centerY
+            if (dx * dx + dy * dy > touchSlop * touchSlop) return false
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!visible || !hasPosition) return false
         when (event.actionMasked) {
@@ -91,6 +108,14 @@ class TrackPointerView @JvmOverloads constructor(
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Второй палец (мультитач карты) — не перетаскивание указателя.
+                if (dragging && !dragStarted) {
+                    dragging = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                return false
             }
             MotionEvent.ACTION_MOVE -> {
                 if (dragging) {

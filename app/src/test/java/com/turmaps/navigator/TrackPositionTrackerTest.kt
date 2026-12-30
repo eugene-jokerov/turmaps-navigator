@@ -113,6 +113,35 @@ class TrackPositionTrackerTest {
     }
 
     @Test
+    fun moveToWhileRunningContinuesFromNewPoint() {
+        val t = TrackPositionTracker(track)
+        t.start()
+        t.addDistance(10.0)
+        val target = segmentLen() + 5.0
+        t.moveToDistance(target, t.sensorDistance)
+        assertEquals(target, t.distance, 1e-6)
+        assertEquals(10.0, t.sensorDistance, 1e-9)
+        // Движение продолжается из новой точки.
+        t.addDistance(7.0)
+        assertEquals(target + 7.0, t.distance, 1e-6)
+        assertEquals(17.0, t.sensorDistance, 1e-9)
+        assertEquals(TrackPositionTracker.State.RUNNING, t.state)
+    }
+
+    @Test
+    fun moveToDistanceClampsAndIgnoresInvalid() {
+        val t = TrackPositionTracker(track)
+        t.start()
+        t.moveToDistance(1e9, 0.0)
+        assertEquals(t.geometry.totalLength, t.distance, 1e-6)
+        val before = t.distance
+        t.moveToDistance(Double.NaN, Double.NaN)
+        assertEquals(before, t.distance, 1e-9)
+        t.moveToDistance(-5.0, 0.0)
+        assertEquals(before, t.distance, 1e-9)
+    }
+
+    @Test
     fun restoreSensorDistanceAndResetOnStop() {
         val t = TrackPositionTracker(track)
         t.restore(50.0, TrackPositionTracker.State.PAUSED, 70.0)

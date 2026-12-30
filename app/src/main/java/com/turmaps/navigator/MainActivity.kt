@@ -68,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private var serviceBound = false
     private var serviceConnection: ServiceConnection? = null
     private var restorePending = false
+    /** Указатель перетаскивали, пока привязка к сервису ещё не завершилась. */
+    private var pointerMovedBeforeBind = false
     private val serviceListener = object : MeasurementService.Listener {
         override fun onProgressChanged(
             distance: Double,
@@ -175,9 +177,21 @@ class MainActivity : AppCompatActivity() {
         pointerView.onDrag = { x, y ->
             val point = pointAtScreen(x, y)
             if (point != null) {
-                tracker?.moveTo(point)
-                updateDistanceText()
-                updatePointerFromTracker()
+                val t = tracker
+                if (t != null) {
+                    t.moveTo(point)
+                    // Во время измерения позицию держит сервис: синхронизируем
+                    // его, чтобы шаги после переноса продолжились с новой точки.
+                    if (t.state == TrackPositionTracker.State.RUNNING) {
+                        if (serviceBound) {
+                            MeasurementService.moveTo(this, t.distance)
+                        } else {
+                            pointerMovedBeforeBind = true
+                        }
+                    }
+                    updateDistanceText()
+                    updatePointerFromTracker()
+                }
             }
         }
         pointerView.onDragEnd = {
@@ -296,8 +310,25 @@ class MainActivity : AppCompatActivity() {
         if (s != null) {
             // fetchProgress подтягивает сохранённый прогресс, если сервис
             // только что создан (после поворота/запуска).
+            // Перетаскивание до завершения привязки могло пройти мимо сервиса —
+            // сохраняем позицию до подписки (fetchProgress/setListener перетрут
+            // состояние UI данными сервиса) и досылаем её после.
+            val pendingDistance = if (pointerMovedBeforeBind) {
+                pointerMovedBeforeBind = false
+                tracker
+                    ?.takeIf { it.state == TrackPositionTracker.State.RUNNING }
+                    ?.distance
+            } else {
+                null
+            }
             val progress = s.fetchProgress()
             s.setListener(serviceListener)
+            if (pendingDistance != null) {
+                // Сервис применит позицию и разошлёт onProgressChanged — UI
+                // обновится по нему; сразу показываем только указатель.
+                MeasurementService.moveTo(this, pendingDistance)
+                return
+            }
             applyProgress(progress.distance, progress.state, progress.source, progress.sensorDistance)
         }
     }

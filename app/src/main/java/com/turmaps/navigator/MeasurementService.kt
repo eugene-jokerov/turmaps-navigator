@@ -81,6 +81,10 @@ class MeasurementService : Service() {
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_STOP -> stopAndFinish()
+            ACTION_MOVE_TO -> {
+                val distance = intent.getDoubleExtra(EXTRA_DISTANCE, Double.NaN)
+                if (distance.isFinite()) movePointerTo(distance)
+            }
         }
         return START_NOT_STICKY
     }
@@ -354,6 +358,26 @@ class MeasurementService : Service() {
         if (!sensor.supported) return
         activeSensor = sensor
         sensor.connect(address, name)
+    }
+
+    /**
+     * Переносит указатель на позицию [distance] (метры от начала трека) во
+     * время измерения. Дальнейшие приращения датчиков продолжаются от этой
+     * позиции; расстояние по датчикам сохраняется. Если сервис ещё не держит
+     * трек (только что пересоздан после поворота), он восстанавливается с
+     * текущей позиции из SharedPreferences.
+     */
+    private fun movePointerTo(distance: Double) {
+        if (!restoreIfNeeded()) return
+        ensureTracker()
+        // На паузе трекер не пересоздаём (stop при паузе его оставил), но
+        // если его всё же нет — идти некуда. В IDLE перенос игнорируем.
+        val t = currentTracker ?: return
+        if (t.state == TrackPositionTracker.State.IDLE) return
+        t.moveToDistance(distance, t.sensorDistance)
+        progress = progress.copy(distance = t.distance, sensorDistance = t.sensorDistance)
+        persist()
+        dispatchProgress()
     }
 
     private fun stopAndFinish() {
@@ -682,8 +706,10 @@ class MeasurementService : Service() {
         const val ACTION_PAUSE = "com.turmaps.navigator.action.PAUSE"
         const val ACTION_RESUME = "com.turmaps.navigator.action.RESUME"
         const val ACTION_STOP = "com.turmaps.navigator.action.STOP"
+        const val ACTION_MOVE_TO = "com.turmaps.navigator.action.MOVE_TO"
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_NAME = "name"
+        const val EXTRA_DISTANCE = "distance"
 
         const val PREFS_NAME = "turmaps_prefs"
         const val PREF_MEASUREMENT = "measurement"
@@ -749,6 +775,14 @@ class MeasurementService : Service() {
 
         fun stop(context: Context) {
             sendAction(context, Intent().setAction(ACTION_STOP))
+        }
+
+        /** Перенос указателя на [distance] метров от начала трека. */
+        fun moveTo(context: Context, distance: Double) {
+            sendAction(
+                context,
+                Intent().setAction(ACTION_MOVE_TO).putExtra(EXTRA_DISTANCE, distance),
+            )
         }
 
         fun savedProgress(context: Context): MeasurementProgress =
