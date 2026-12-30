@@ -19,6 +19,12 @@
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <!-- Уведомления (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!--
+        PARTIAL_WAKE_LOCK на время измерения шагомером/акселерометром: без него
+        при выключенном экране система уходит в suspend и non-wake-up
+        акселерометр (fallback) перестаёт присылать события.
+    -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Шагомер: на Android 10+ требуется ACTIVITY_RECOGNITION. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />

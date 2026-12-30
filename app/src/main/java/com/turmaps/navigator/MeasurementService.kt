@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -57,6 +58,7 @@ class MeasurementService : Service() {
     private var bleConnected = false
     private var bleWatchdog: Runnable? = null
     private var lastNotificationAt = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val binder = LocalBinder()
 
@@ -85,6 +87,7 @@ class MeasurementService : Service() {
 
     override fun onDestroy() {
         releaseSensor()
+        releaseWakeLock()
         listener = null
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -142,6 +145,7 @@ class MeasurementService : Service() {
         activeSensor = step
         step.start()
         enterForeground()
+        acquireWakeLock()
         if (step.isUsingAccelerometer()) {
             notifyMessage(getString(R.string.sensor_accelerometer_fallback))
         }
@@ -235,6 +239,7 @@ class MeasurementService : Service() {
         dispatchProgress()
         // На паузе сервис можно остановить: состояние сохранено и будет
         // восстановлено при возврате/возобновлении.
+        releaseWakeLock()
         stopForegroundCompat()
         stopSelf()
     }
@@ -278,6 +283,7 @@ class MeasurementService : Service() {
             bleConnected = false
         }
         sensor.start()
+        acquireWakeLock()
         dispatchProgress()
         persist()
     }
@@ -352,6 +358,7 @@ class MeasurementService : Service() {
 
     private fun stopAndFinish() {
         stopActiveSensor()
+        releaseWakeLock()
         currentTracker?.stop()
         progress = progress.copy(distance = 0.0, state = TrackPositionTracker.State.IDLE, sensorDistance = 0.0)
         persist()
@@ -397,6 +404,40 @@ class MeasurementService : Service() {
 
     private fun stopActiveSensor() {
         releaseSensor()
+    }
+
+    /**
+     * Держит CPU awake, пока измерение идёт по шагомеру/акселерометру. Без
+     * PARTIAL_WAKE_LOCK при выключенном экране система уходит в suspend,
+     * а non-wake-up акселерометр (и, на части устройств, аппаратный шагомер)
+     * перестаёт присылать события. Для BLE блокировка не нужна: BLE-стек
+     * сам держит устройство проснувшимся на время событий.
+     */
+    private fun acquireWakeLock() {
+        if (progress.state != TrackPositionTracker.State.RUNNING) return
+        if (progress.source != SensorSource.STEP) return
+        val existing = wakeLock
+        if (existing != null && existing.isHeld) return
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+            setReferenceCounted(false)
+        }
+        try {
+            lock.acquire()
+            wakeLock = lock
+        } catch (_: RuntimeException) {
+            // Нет разрешения WAKE_LOCK или система не дала блокировку —
+            // измерение продолжится, но в suspend события шагомера могут теряться.
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        wakeLock = null
+        try {
+            if (lock.isHeld) lock.release()
+        } catch (_: RuntimeException) {
+        }
     }
 
     // ------------------------------------------------------------------
@@ -648,6 +689,7 @@ class MeasurementService : Service() {
         const val MESSAGE_NOTIFICATION_ID = 1002
         private const val NOTIFICATION_THROTTLE_MS = 1000L
         private const val RECONNECT_FALLBACK_MS = 8_000L
+        private const val WAKE_LOCK_TAG = "turmaps:measurement"
 
         /** Запускает действие сервиса (foreground на API 26+). */
         fun sendAction(context: Context, intent: Intent) {
