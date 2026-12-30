@@ -820,26 +820,33 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            (savedBleAddress().isNullOrEmpty() || pendingBleForSwitch) &&
+            savedBleAddress().isNullOrEmpty() &&
             !isLocationEnabled()
         ) {
             pendingBleScanAfterLocation = true
             showLocationOffDialog()
             return
         }
-        if (pendingBleForSwitch) {
-            pendingBleForSwitch = false
-            scanBleForSwitch()
-            return
-        }
         val address = savedBleAddress()
-        if (address.isNullOrEmpty()) {
+        if (pendingBleForSwitch) {
+            // Перевод идущего измерения на выбранный BLE-датчик: всегда
+            // сканируем, чтобы можно было выбрать другой датчик.
+            pendingBleForSwitch = false
+            pausedBluetoothResume = false
+            scanForCscDevices(adapter)
+        } else if (address.isNullOrEmpty()) {
             pausedBluetoothResume = false
             scanForCscDevices(adapter)
         } else if (pausedBluetoothResume) {
             // «Продолжить»: по привязанному датчику продолжает сервис сам
             // (resume() восстановит источник BLE и подключит датчик).
             resumeMeasurement()
+        } else if (pendingSwitch) {
+            // Привязанный BLE-датчик, выбранный на ходу: перевод идущего
+            // измерения на него (без диалога отвязки).
+            pendingSwitch = false
+            requestNotificationPermissionIfNeeded()
+            MeasurementService.switchToBleAuto(this)
         } else {
             startBleAuto()
         }
@@ -960,7 +967,6 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(R.string.sensor_ble_stop_scan, null)
             .setOnCancelListener {
                 pausedBluetoothResume = false
-                pendingBleForSwitch = false
                 pendingSwitch = false
             }
             .create()
@@ -974,9 +980,7 @@ class MainActivity : AppCompatActivity() {
                 val name = found[address] ?: address
                 // Выбранный при идущем измерении датчик перехватывает его
                 // (расстояние и позиция сохраняются); иначе запускаем с нуля.
-                val switching = tracker?.state == TrackPositionTracker.State.RUNNING &&
-                    pendingSwitch
-                if (switching) {
+                if (pendingSwitch) {
                     pendingSwitch = false
                     connectBleSensor(address, name, switchRunning = true)
                 } else {
@@ -1162,6 +1166,11 @@ class MainActivity : AppCompatActivity() {
             .setTitle(R.string.settings_sensor_title)
             .setItems(items) { _, which ->
                 val chosen = sources[which]
+                val running = tracker?.state == TrackPositionTracker.State.RUNNING
+                pendingSwitch = false
+                pendingBleForSwitch = false
+                // Датчик, выбранный в настройках, становится основным для
+                // последующих запусков.
                 saveDefaultSource(chosen)
                 // На паузе сбрасываем сохранённый прогресс: «Старт» запустит
                 // выбранный датчик с начала.
@@ -1173,26 +1182,23 @@ class MainActivity : AppCompatActivity() {
                     updatePointerFromTracker()
                     pointerView.clearPosition()
                 }
-                // Идёт движение: переводим его на выбранный датчик с
+                // Идущее измерение переводим на выбранный датчик с
                 // сохранением расстояния и позиции.
-                if (tracker?.state == TrackPositionTracker.State.RUNNING) {
-                    pendingSwitch = true
-                }
-                // Привязанный датчик показываем с возможностью отвязать, а
-                // если датчик ещё не привязан — запускаем поиск. Выбранный
-                // в поиске датчик продолжит идущее движение.
-                if (chosen == SensorSource.BLE) {
-                    if (savedBleAddress() != null) {
-                        showBleDeviceDialog()
-                    } else {
-                        pausedBluetoothResume = false
-                        startBleSwitchScan()
-                    }
-                } else if (pendingSwitch) {
-                    pendingSwitch = false
-                    if (tracker?.state == TrackPositionTracker.State.RUNNING) {
+                if (running) {
+                    if (chosen == SensorSource.STEP) {
+                        pendingSwitch = false
                         switchRunningSource(SensorSource.STEP)
+                    } else {
+                        switchRunningSource(SensorSource.BLE)
                     }
+                    return@setItems
+                }
+                pendingSwitch = false
+                // Привязанный датчик показываем с возможностью отвязать, а
+                // если датчик ещё не привязан — подключаем/ищем его сразу.
+                if (chosen == SensorSource.BLE && savedBleAddress() == null) {
+                    pausedBluetoothResume = false
+                    onBleSourceChosen()
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1330,34 +1336,17 @@ class MainActivity : AppCompatActivity() {
             SensorSource.BLE -> {
                 val address = savedBleAddress()
                 if (address.isNullOrEmpty()) {
-                    startBleSwitchScan()
+                    // Датчика нет — ищем (с проверкой разрешений и геолокации
+                    // на Android 6–11), выбранный в списке перехватит измерение.
+                    pendingBleForSwitch = true
+                    pausedBluetoothResume = false
+                    onBleSourceChosen()
                 } else {
                     requestNotificationPermissionIfNeeded()
                     MeasurementService.switchToBleAuto(this)
                 }
             }
         }
-    }
-
-    /** Поиск BLE-датчика для перевода на него идущего измерения. */
-    private fun startBleSwitchScan() {
-        if (tracker?.state != TrackPositionTracker.State.RUNNING) return
-        pendingSwitch = true
-        // Разрешения/геолокацию проверяет onBleSourceChosen; после выдачи
-        // разрешений он продолжит в scanBleForSwitch().
-        pendingBleForSwitch = true
-        onBleSourceChosen()
-    }
-
-    /** Идущее измерение переводим на BLE: сканируем, даже если датчик привязан. */
-    private fun scanBleForSwitch() {
-        if (tracker?.state != TrackPositionTracker.State.RUNNING) return
-        val adapter = (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-        if (adapter == null || !adapter.isEnabled) {
-            Toast.makeText(this, R.string.sensor_no_ble_support, Toast.LENGTH_LONG).show()
-            return
-        }
-        scanForCscDevices(adapter)
     }
 
     private fun startMeasurement(source: SensorSource) {
