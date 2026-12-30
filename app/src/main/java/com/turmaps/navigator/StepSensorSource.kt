@@ -64,11 +64,13 @@ class StepSensorSource(
                 Sensor.TYPE_ACCELEROMETER -> {
                     val v = event.values
                     if (v == null || v.size < 3) return
+                    // timestamp события сенсора — монотонное время (нс);
+                    // переводим в мс, чтобы перевод часов не ломал детектор.
                     val stepped = accelerometerDetector.onSample(
                         x = v[0],
                         y = v[1],
                         z = v[2],
-                        timestampMs = System.currentTimeMillis(),
+                        timestampMs = event.timestamp / 1_000_000L,
                     )
                     if (stepped) onDistance(stepLengthMeters)
                 }

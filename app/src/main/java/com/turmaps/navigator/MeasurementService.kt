@@ -460,9 +460,17 @@ class MeasurementService : Service() {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_MEASUREMENT, null),
         )
         if (saved.state == TrackPositionTracker.State.IDLE) return false
-        progress = saved
+        // «RUNNING» в prefs после перезапуска процесса означает, что датчик
+        // вместе с процессом пропал: восстанавливаем как паузу, иначе
+        // resume() увидит RUNNING и не запустит датчик/foreground.
+        val state = if (saved.state == TrackPositionTracker.State.RUNNING) {
+            TrackPositionTracker.State.PAUSED
+        } else {
+            saved.state
+        }
+        progress = saved.copy(state = state)
         val t = TrackPositionTracker(track)
-        t.restore(saved.distance, saved.state, saved.sensorDistance)
+        t.restore(saved.distance, state, saved.sensorDistance)
         currentTracker = t
         return true
     }
